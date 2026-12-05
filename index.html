@@ -3863,6 +3863,17 @@ function rModals(){
           }}),
           h('span',{},s.title),
           h('span',{style:{marginLeft:'auto',color:'#888',fontSize:'12px'}},(s.freq==='weekly'?'📰 Wkly ':s.freq==='monthly'?'📖 Mthly ':'📰 '+(s.deliveryDays||[]).map(d=>['Su','Mo','Tu','We','Th','Fr','Sa'][d]).join('/')+' ')+fmt(s.sellPrice))
+        )),
+        // Titles ticked on this card that aren't in the stock list (e.g. an old
+        // name like "The Guernsey Press") — shown so they can be unticked.
+        ...[...new Set([...((st.customers.find(cu=>cu.id===ec.id)||{}).papers||[]),...(ec.papers||[])])].filter(t=>!st.stock.some(s=>s.title===t)).map(t=>h('label',{style:{display:'flex',alignItems:'center',gap:'8px',padding:'4px 0',cursor:'pointer',fontSize:'14px',color:'#b94040'}},
+          h('input',{type:'checkbox',checked:(ec.papers||[]).includes(t),onchange:e=>{
+            const cur=st.showEditCustomer.papers||[];
+            st.showEditCustomer.papers=e.target.checked?[...cur,t]:cur.filter(p=>p!==t);
+            render();
+          }}),
+          h('span',{},t),
+          h('span',{style:{marginLeft:'auto',fontSize:'12px'}},'⚠ not in stock list — untick')
         ))
       ),
       lbl('Delivery Round'),

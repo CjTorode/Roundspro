@@ -170,10 +170,18 @@ function initSupabase(url, key){
   localStorage.setItem('cjt_sbKey', _sbKey);
 }
 
-// Try to auto-init from stored config
+// ── BUILT-IN SUPABASE DETAILS ────────────────────────────────────
+// Paste your Project URL and anon key between the quotes below, so new
+// browsers/devices connect automatically without the setup screen.
+const BUILTIN_SB_URL = 'PASTE_PROJECT_URL_HERE';
+const BUILTIN_SB_KEY = 'PASTE_ANON_KEY_HERE';
+
+// Try to auto-init from stored config, falling back to the built-in details
 (function(){
-  const url = localStorage.getItem('cjt_sbUrl');
-  const key = localStorage.getItem('cjt_sbKey');
+  const okUrl = /^https:\/\/.+/.test(BUILTIN_SB_URL);
+  const okKey = BUILTIN_SB_KEY.length > 30 && BUILTIN_SB_KEY.indexOf('PASTE_') !== 0;
+  const url = localStorage.getItem('cjt_sbUrl') || (okUrl && okKey ? BUILTIN_SB_URL.trim() : null);
+  const key = localStorage.getItem('cjt_sbKey') || (okUrl && okKey ? BUILTIN_SB_KEY.trim() : null);
   if(url && key) initSupabase(url, key);
 })();
 

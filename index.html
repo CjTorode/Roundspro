@@ -329,8 +329,18 @@ const DB = {
         cost_price: s.costPrice||0,
         gst_applicable: s.gstApplicable||false,
         delivery_days: s.deliveryDays||[],
+        price_log: s.priceLog||[],   // dated price changes — billing uses these, so every device needs them
       }));
-      await sbUpsert('stock', rows);
+      try {
+        await sbUpsert('stock', rows);
+      } catch(e){
+        // Database not updated yet (no price_log column) — save everything else
+        // so stock still syncs, and say what's needed.
+        if(/price_log/.test(e.message)){
+          await sbUpsert('stock', rows.map(r=>{const {price_log,...rest}=r;return rest;}));
+          if(!DB._priceLogWarned){DB._priceLogWarned=true;toast('⚠ Price changes are only saved on this device until the price_log column is added in Supabase',6000);}
+        } else throw e;
+      }
     } catch(e){ console.warn('saveStock:', e.message); toast('⚠ Stock sync failed: ' + e.message); }
     S.set('stock', st.stock);
   },

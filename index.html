@@ -173,8 +173,8 @@ function initSupabase(url, key){
 // ── BUILT-IN SUPABASE DETAILS ────────────────────────────────────
 // Paste your Project URL and anon key between the quotes below, so new
 // browsers/devices connect automatically without the setup screen.
-const BUILTIN_SB_URL = 'https://vriygzgbyutgigjakwgq.supabase.co';
-const BUILTIN_SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZyaXlnemdieXV0Z2lnamFrd2dxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk0MzkwODgsImV4cCI6MjA5NTAxNTA4OH0.JHBjP4F9RHpKlAFZRK_X5xy5zlbKDB30bumCN8aEH6s'
+const BUILTIN_SB_URL = 'PASTE_PROJECT_URL_HERE';
+const BUILTIN_SB_KEY = 'PASTE_ANON_KEY_HERE';
 
 // Try to auto-init from stored config, falling back to the built-in details
 (function(){
@@ -232,7 +232,7 @@ const DB = {
   SETTINGS_KEYS: ['gstRate','gstEnabled','gstNumber','defaultDelivery','showCostPrice',
     'calEvents','billingStart','billingPeriod','billingStart2','billingPeriod2','bizDetails','lastWedCharge','billStyle',
     'shopDiscountPaper','shopDiscountMag','shopEmail','shopEmail2','sendgridKey','noPaperDays','magCheckDismissed',
-    'driverEmail','printRouteR1','printRouteR2'],
+    'driverEmail','printRouteR1','printRouteR2','shopMagList'],
 
   async saveCustomers(){
     if(!getSB()) return;
@@ -713,6 +713,8 @@ const st={
   shopEmail2: S.get('shopEmail2', ''),
   shopFromEmail: S.get('shopFromEmail', 'Craigpapers@icloud.com'),
   sendgridKey: S.get('sendgridKey', ''),
+  shopMagList: S.get('shopMagList', null), // null = use the built-in list until it's first edited
+  showShopMagList: false, newShopMag: '',
   shopEditWeek: null,
   shopViewWeek: null,
   billingRoundFilter: 'all',
@@ -4211,6 +4213,18 @@ const SHOP_MAGS_DEFAULT = [
   'TV Choice','Whats On TV Weekly','Woman','Womans Own','Womans Weekly','Yours'
 ].sort((a,b)=>a.localeCompare(b));
 
+// The shop's magazine list — what every new week starts with, and what's in
+// the "Add a magazine" dropdown. Editable in Shop → 📚 Magazine List; synced
+// to Supabase with the other settings so every device has the same list.
+function shopMagTitles(){
+  const l=Array.isArray(st.shopMagList)&&st.shopMagList.length?st.shopMagList:SHOP_MAGS_DEFAULT;
+  return [...l].sort((a,b)=>a.localeCompare(b));
+}
+function setShopMagTitles(list){
+  st.shopMagList=[...new Set(list.map(t=>t.trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+  ps('shopMagList');
+}
+
 function newBlankWeek(){
   const now = new Date();
   // Find Monday of current week
@@ -4225,7 +4239,7 @@ function newBlankWeek(){
     days.forEach(d => { dayData[d] = {del:'', ret:''}; });
     return { title: p.title, weekPrice: p.weekPrice, satPrice: p.satPrice, sunPrice: p.sunPrice, days: dayData };
   });
-  const mags = (S.get('shopMagList', SHOP_MAGS_DEFAULT)).map(title => ({
+  const mags = shopMagTitles().map(title => ({
     title, delQty:'', delPrice:'', retQty:'', retPrice:''
   })).sort((a,b)=>a.title.localeCompare(b.title));
   return {
@@ -5441,7 +5455,7 @@ Use null for any value you cannot read clearly. Never invent or guess a price �
         h('div',{style:{marginTop:'10px',display:'flex',gap:'8px',alignItems:'center',flexWrap:'wrap'}},
           h('select',{id:'new-mag-sel',className:'fi',style:{flex:'1',marginBottom:0}},
             h('option',{value:''},'— Add a magazine —'),
-            ...(S.get('shopMagList',SHOP_MAGS_DEFAULT)).map(t=>h('option',{value:t},t))
+            ...shopMagTitles().map(t=>h('option',{value:t},t))
           ),
           h('input',{id:'new-mag-custom',type:'text',className:'fi',style:{flex:'1',marginBottom:0},placeholder:'Or type custom title…'}),
           h('button',{className:'btn b2',onclick:()=>{
@@ -5607,6 +5621,37 @@ Use null for any value you cannot read clearly. Never invent or guess a price �
           )
         )
       )
+    ),
+
+    // Magazine list (what new weeks start with)
+    h('div',{className:'card',style:{marginBottom:'16px'}},
+      h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',gap:'8px'}},
+        h('div',{className:'sd',style:{margin:'0',border:'none'}},'📚 Magazine List ('+shopMagTitles().length+')'),
+        btn('b3',{style:{fontSize:'12px'}},st.showShopMagList?'Hide':'Edit',()=>{st.showShopMagList=!st.showShopMagList;render();})
+      ),
+      st.showShopMagList?h('div',{},
+        h('div',{style:{fontSize:'12px',color:'#888',margin:'6px 0 10px'}},'Every new week starts with these titles. Tap ✕ to remove a discontinued one. Past weeks aren\'t changed, except that an empty row for that title is tidied away.'),
+        h('div',{style:{display:'flex',flexWrap:'wrap',gap:'6px',marginBottom:'10px'}},
+          ...shopMagTitles().map(t=>h('span',{style:{display:'inline-flex',alignItems:'center',gap:'6px',background:'#e8e0d0',borderRadius:'3px',padding:'4px 4px 4px 9px',fontSize:'13px'}},t,
+            h('button',{style:{background:'none',border:'none',color:'#b94040',cursor:'pointer',fontSize:'15px',padding:'0 4px'},onclick:()=>{
+              if(!confirm('Remove "'+t+'" from the magazine list?\n\nNew weeks won\'t include it. Weeks already entered keep any figures for it.'))return;
+              setShopMagTitles(shopMagTitles().filter(x=>x!==t));
+              // tidy away empty rows for it (rows with figures are kept)
+              let touched=false;
+              st.shopWeeks.forEach(w=>{const before=w.mags.length;w.mags=w.mags.filter(m=>m.title!==t||m.delQty||m.retQty);if(w.mags.length!==before)touched=true;});
+              if(touched){S.set('shopWeeks',st.shopWeeks);DB.saveShopWeeks();}
+              render();toast('✓ '+t+' removed');
+            }},'✕')))
+        ),
+        h('div',{style:{display:'flex',gap:'8px'}},
+          h('input',{type:'text',className:'fi',style:{marginBottom:'0',flex:'1'},placeholder:'Add a new title…',value:st.newShopMag,oninput:e=>{st.newShopMag=e.target.value;}}),
+          btn('b2','+ Add',()=>{
+            const t=(st.newShopMag||'').trim(); if(!t)return;
+            if(shopMagTitles().some(x=>x.toLowerCase()===t.toLowerCase())){alert('"'+t+'" is already on the list.');return;}
+            setShopMagTitles([...shopMagTitles(),t]); st.newShopMag=''; render(); toast('✓ '+t+' added');
+          })
+        )
+      ):null
     ),
 
     // Sent shop invoices (saved copies)

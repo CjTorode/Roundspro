@@ -23,13 +23,13 @@ exports.handler = async function(event) {
     return { statusCode: 400, body: JSON.stringify({ error: 'Invalid JSON body' }) };
   }
 
-  const { to, cc, subject, html, text, from, fromName } = payload;
+  const { to, cc, subject, html, text, from, fromName, replyTo } = payload;
   if (!to || !subject || !html) {
     return { statusCode: 400, body: JSON.stringify({ error: 'Missing required fields: to, subject, html' }) };
   }
 
-  const fromEmail = from || 'Craigpapers@icloud.com';
-  const fromDisplay = fromName || 'C J Torode Newsagent';
+  const fromEmail = from || 'invoices@newsagentdelivr.com';
+  const fromDisplay = fromName || 'RoundsPro';
 
   const body = {
     from: fromDisplay + ' <' + fromEmail + '>',
@@ -41,6 +41,11 @@ exports.handler = async function(event) {
 
   if (cc) {
     body.cc = Array.isArray(cc) ? cc : [cc];
+  }
+
+  // Customer replies go to the newsagent's own inbox, not the sending address
+  if (replyTo && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(replyTo).trim())) {
+    body.reply_to = String(replyTo).trim();
   }
 
   try {

@@ -6,7 +6,7 @@
 <meta http-equiv="Pragma" content="no-cache"/>
 <meta http-equiv="Expires" content="0"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-<title>CJ Torode Newsagent v5</title>
+<title>CJ Torode Newsagent v5.1</title>
 <style>
   :root { --gold:#c8a84b;--dark:#1a1a1a;--bg:#f5f0e8;--red:#b94040;--green:#2a5e2a;--blue:#5a7ec8;--purple:#5a3e8e; }
   *{box-sizing:border-box;margin:0;padding:0}
@@ -493,7 +493,7 @@ const DB = {
           const local = st.shopWeeks.find(w => String(w.id) === String(remote.id));
           // If local was edited in the last few seconds, trust it over whatever just came back —
           // the save that would supersede it may still be in flight.
-          const editedVeryRecently = (Date.now() - (DB._lastLocalEditAt||0)) < 5000;
+          const editedVeryRecently = shopEdit.pending || (Date.now() - (DB._lastLocalEditAt||0)) < EDIT_GRACE_MS;
           if(local && editedVeryRecently) return local;
           // If local has data but remote doesn't, keep local
           if(local && weekHasData(local) && !weekHasData(remote)){
@@ -588,6 +588,7 @@ async function startApp(){
   localStorage.removeItem('cjt_customers');
   localStorage.removeItem('cjt_rounds');
   localStorage.removeItem('cjt_payments');
+  localStorage.removeItem('cjt_stock'); // stale cached stock once re-uploaded itself and duplicated every title
   // Reload st from localStorage (will use defaults since cache cleared)
   st.customers = S.get('customers', IR ? [] : []);
   render(); // Show app immediately
@@ -596,7 +597,7 @@ async function startApp(){
   captureBaseline(); // Snapshot the deployed code so we can detect when it changes
   // Auto-sync every 30 seconds (silent)
   setInterval(async () => {
-    if(getSB() && !DB._scanInProgress && (Date.now() - (DB._lastLocalEditAt||0)) > 5000){
+    if(getSB() && !DB._scanInProgress && !shopEdit.pending && (Date.now() - (DB._lastLocalEditAt||0)) > EDIT_GRACE_MS){
       DB._silent = true;
       await DB.load();
       DB._lastLoadAt = Date.now();
@@ -615,7 +616,8 @@ async function startApp(){
     checkForUpdate();
     if(getSB() && !DB._scanInProgress
        && (Date.now() - (DB._lastLoadAt||0)) > 60000
-       && (Date.now() - (DB._lastLocalEditAt||0)) > 5000){
+       && !shopEdit.pending
+       && (Date.now() - (DB._lastLocalEditAt||0)) > EDIT_GRACE_MS){
       DB._silent = true;
       await DB.load();
       DB._lastLoadAt = Date.now();
@@ -805,6 +807,52 @@ function dedupeListOrder(){
   if(changed){S.set('customers',st.customers);DB.saveCustomers();}
 }
 applyListOrder();
+
+// ── SHOP BILL EDITING: 10-SECOND QUIET PERIOD ────────────────────
+// Typing in the shop bill used to redraw the screen 0.6s after each key and
+// sync 0.8s after, which kicked you out of the box mid-edit (so you had to tap
+// back in and re-type). Now every keystroke is saved on this device straight
+// away, but the screen only refreshes and syncs to the cloud once you've
+// stopped typing for 10 seconds (or when you leave the bill / print / email).
+const SHOP_EDIT_DELAY = 10000;
+const EDIT_GRACE_MS = 15000; // auto-sync never pulls over a local edit younger than this
+const shopEdit = { saveT:null, pending:false, needsRender:false };
+function shopSaveLocal(){ S.set('shopWeeks', st.shopWeeks); DB._lastLocalEditAt = Date.now(); }
+function shopShowPending(){
+  const el2=document.getElementById('shop-pending');
+  if(el2) el2.style.display=shopEdit.pending?'inline-flex':'none';
+}
+function shopQueue(withRender){
+  shopSaveLocal();
+  shopEdit.pending=true;
+  if(withRender) shopEdit.needsRender=true;
+  clearTimeout(shopEdit.saveT);
+  shopEdit.saveT=setTimeout(shopFlush, SHOP_EDIT_DELAY);
+  shopShowPending();
+}
+function shopFlush(){
+  clearTimeout(shopEdit.saveT); shopEdit.saveT=null;
+  if(!shopEdit.pending) return Promise.resolve();
+  shopEdit.pending=false;
+  const doRender=shopEdit.needsRender; shopEdit.needsRender=false;
+  shopSaveLocal();
+  shopShowPending();
+  const pr=DB.saveShopWeeks().catch(e=>toast('⚠ Sync error: '+e.message));
+  if(doRender) render();
+  return pr;
+}
+// Immediate save (buttons like "No papers this day", add/remove magazine)
+function shopSaveNow(){ shopEdit.pending=true; shopEdit.needsRender=false; return shopFlush(); }
+// Clicking into another box on the bill restarts the 10 seconds, so the
+// screen never refreshes under you while you're moving between boxes.
+document.addEventListener('focusin', e=>{
+  if(shopEdit.pending && e.target && e.target.closest && e.target.closest('[data-shopedit]')){
+    clearTimeout(shopEdit.saveT); shopEdit.saveT=setTimeout(shopFlush, SHOP_EDIT_DELAY);
+  }
+});
+// Don't lose a pending sync if the app is closed or switched away from
+window.addEventListener('pagehide', ()=>{ if(shopEdit.pending) shopFlush(); });
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='hidden'&&shopEdit.pending) shopFlush(); });
 
 // ps(k) — persist a single key. Routes to Supabase for relational data, settings table for scalars.
 function ps(k){
@@ -1191,18 +1239,76 @@ async function saveInvoiceSnapshots(rows){
 // Re-sending a customer's bill later in the week replaces their copy, so the
 // history always holds the latest version they were actually sent.
 // Never blocks sending — if it fails, the close at the weekend saves them instead.
+// A bill sent early in the week often changes before the round closes
+// (holiday added, paper paused). Only keep a "sent" copy when it goes out in
+// the last 10 days of its cycle (or after the cycle has ended); anything sent
+// earlier gets its copy saved at close instead, so history never holds a
+// stale early version.
+function inSnapshotWindow(c){
+  const end=new Date(getBillingStart(c));end.setDate(end.getDate()+27);
+  const from=new Date(end);from.setDate(from.getDate()-9);
+  return tod()>=from.toISOString().split('T')[0];
+}
 function snapshotSentBills(custs, suppressBalance){
-  // Only bills sent in the last 10 days of a cycle count as the final bill.
-  // Anything sent earlier (checking a bill, a one-off print) isn't saved, so
-  // the close saves a fresh, up-to-date copy instead.
-  const today=new Date().toISOString().split('T')[0];
-  const nearEnd=c=>{const e=new Date(getBillingStart(c));e.setDate(e.getDate()+27-10);return today>=e.toISOString().split('T')[0];};
-  const rows=(custs||[]).filter(c=>c&&!c.cancelled&&nearEnd(c)).map(c=>buildInvoiceSnapshot(
+  const rows=(custs||[]).filter(c=>c&&!c.cancelled&&inSnapshotWindow(c)).map(c=>buildInvoiceSnapshot(
     c, c.roundId==='round-2'?'round-2':'round-1', getBillingStart(c), getBillingPeriod(c), suppressBalance));
   if(!rows.length||!getSB()) return Promise.resolve(false);
   return saveInvoiceSnapshots(rows).then(()=>true).catch(e=>{
     toast('⚠ Couldn\'t save invoice copies ('+e.message+') — they\'ll be saved when you close the round');
     return false;
+  });
+}
+
+// ── PAPERS ON THE CARD BUT NOT BEING CHARGED ─────────────────────
+// Catches the Tolchers problem: a paper ticked on the customer's card that
+// the bill quietly isn't charging (pause with no resume date, start date set
+// later than it really was, etc). Checked before closing a round and shown
+// on the Billing tab.
+function whyNotCharged(c,title,start,endStr){
+  const p=(c.paperPauses||[]).find(x=>x.title===title&&x.pauseFrom<=endStr&&(!x.pauseUntil||x.pauseUntil>start));
+  if(p) return p.pauseUntil?'paused '+fds(p.pauseFrom)+' – '+fds(p.pauseUntil):'paused since '+fds(p.pauseFrom)+' with NO resume date';
+  const log=(c.paperLog||[]).filter(e=>e.title===title).sort((a,b)=>a.date.localeCompare(b.date));
+  const lastBefore=log.filter(e=>e.date<=start).pop();
+  if(lastBefore&&lastBefore.action==='remove') return 'marked removed '+fds(lastBefore.date);
+  const firstAdd=log.find(e=>e.action==='add');
+  if(firstAdd&&firstAdd.date>start) return 'history says it started '+fds(firstAdd.date);
+  if(c.startDate&&c.startDate>start) return 'customer start date '+fds(c.startDate);
+  return 'check 📋 Papers';
+}
+function unchargedPapers(custs, start){
+  const end=new Date(start);end.setDate(end.getDate()+27);
+  const endStr=end.toISOString().split('T')[0];
+  return (custs||[]).map(c=>{
+    if(!c||c.cancelled) return null;
+    if(c.startDate&&c.startDate>endStr) return null; // not started yet
+    const bill=calcBill(c,start,28);
+    if(bill.holidayDays>=28) return null;            // away the whole cycle
+    const charged=new Set(bill.lines.filter(l=>l.days>0).map(l=>l.title));
+    const items=[];
+    (c.papers||[]).forEach(t=>{
+      if(charged.has(t)) return;
+      const it=st.stock.find(s=>s.title===t);
+      if(!it){items.push({title:t,why:'not in the stock list'});return;}
+      // weekly/daily title whose every delivery day this cycle is a holiday — fine
+      if(it.freq!=='monthly'&&(it.deliveryDays||[]).length&&countDeliveryDays(c,start,28,it.deliveryDays)===0) return;
+      items.push({title:t,why:whyNotCharged(c,t,start,endStr)});
+    });
+    return items.length?{c,items}:null;
+  }).filter(Boolean);
+}
+
+// Rebuild a saved bill from today's data, using the balance the customer had
+// when it went out (taken from the saved copy) — not today's balance, which
+// already includes this cycle's charge.
+function buildCorrectedSnapshot(c,row,roundKey,periodStart){
+  const asThen={...c,balance:(row.credit_applied>0)?row.credit_applied:-(row.previous_outstanding||0)};
+  return withBillingDateOverride(roundKey,periodStart,()=>{
+    const snap=buildInvoiceSnapshot(asThen,roundKey,periodStart,row.period_label||getBillingPeriod(asThen));
+    snap.id=row.id;
+    snap.invoice_html='<div style="border:2px solid #b94040;color:#b94040;font-weight:bold;padding:6px 10px;margin-bottom:8px;font-size:12px;text-align:center">CORRECTED INVOICE — replaces the one sent earlier for this period</div>'+snap.invoice_html;
+    snap.email_html=snap.email_html.replace('<!-- Line items -->','<tr><td style="padding:12px 28px;background:#fff3f3;border-bottom:1px solid #e08080;font-family:Georgia,serif;font-size:13px;color:#b94040;font-weight:bold">⚠ Corrected invoice — this replaces the invoice we sent earlier for this period. Please ignore the earlier one.</td></tr>\n  <!-- Line items -->');
+    snap.email_text='*** CORRECTED INVOICE — this replaces the invoice sent earlier for this period. Please ignore the earlier one. ***\r\n\r\n'+snap.email_text;
+    return snap;
   });
 }
 
@@ -1221,17 +1327,28 @@ async function closeCycleWithSnapshots(startKey, periodKey){
   // Only this round's customers (not cancelled), in delivery order
   const custs=st.customers.filter(c=>!c.cancelled&&inRound(c,roundKey)).sort((a,b)=>(a.listOrder||0)-(b.listOrder||0));
   if(!custs.length){alert('No active customers on '+roundLabel(roundKey)+'.');return;}
+  const unch=unchargedPapers(custs,periodStart);
+  const unchTxt=unch.length
+    ? '\n\n⚠ PAPERS ON THE CARD BUT NOT BEING CHARGED ('+unch.length+' customer'+(unch.length!==1?'s':'')+'):\n'
+      +unch.slice(0,10).map(u=>'• '+u.c.name+': '+u.items.map(i=>i.title+' ('+i.why+')').join('; ')).join('\n')
+      +(unch.length>10?'\n…and '+(unch.length-10)+' more — see the Billing tab':'')
+      +'\n\nPress Cancel to check these first.'
+    : '';
   if(!confirm('Close '+roundLabel(roundKey)+' — '+periodLabel+'?\n\n'
-    +'Each account on this round ('+custs.length+') is charged and the next period starts. Any bill not already sent is saved to invoice history first.\n\nThis cannot be undone.')) return;
+    +'Each account on this round ('+custs.length+') is charged and the next period starts. Any bill not already sent is saved to invoice history first.\n\nThis cannot be undone.'+unchTxt)) return;
   closeCycleWithSnapshots._busy=true;
   toast('💾 Checking saved invoices…');
-  let snaps, alreadySaved=0;
+  let snaps, alreadySaved=0, changedSinceSent=[];
   try{
     // Bills already sent this period were saved at the time they went out —
     // keep those exactly as sent; only save copies for anyone not yet sent.
     if(!getSB()) throw new Error('Not connected to Supabase — invoices can\'t be saved while offline.');
-    const existing=await loadInvoices('kind=eq.round&round_key=eq.'+roundKey+'&period_start=eq.'+periodStart+'&select=customer_id');
+    const existing=await loadInvoices('kind=eq.round&round_key=eq.'+roundKey+'&period_start=eq.'+periodStart+'&select=customer_id,cycle_total');
     const have=new Set((existing||[]).map(r=>String(r.customer_id)));
+    // Bills sent, then changed (holiday/pause added) before closing — the
+    // account is charged the new figure, so flag them for a correction email.
+    changedSinceSent=custs.filter(c=>{const r=(existing||[]).find(x=>String(x.customer_id)===String(c.id));
+      return r&&Math.abs((parseFloat(r.cycle_total)||0)-calcBill(c,periodStart,28).grandTotal)>0.005;}).map(c=>c.name);
     const missing=custs.filter(c=>!have.has(String(c.id)));
     alreadySaved=custs.length-missing.length;
     snaps=missing.map(c=>buildInvoiceSnapshot(c,roundKey,periodStart,periodLabel));
@@ -1254,7 +1371,7 @@ async function closeCycleWithSnapshots(startKey, periodKey){
   st[periodKey]=fds(st[startKey])+' – '+fds(ne.toISOString().split('T')[0]);
   st.showCloseCycle=false;
   closeCycleWithSnapshots._busy=false;
-  st.postClose={roundKey,periodLabel,count:custs.length,alreadySaved,printSnaps:snaps.filter(s=>s.delivery==='print'),status:''};
+  st.postClose={roundKey,periodLabel,count:custs.length,alreadySaved,changed:changedSinceSent,printSnaps:snaps.filter(s=>s.delivery==='print'),status:''};
   pa();render();toast('✓ '+roundLabel(roundKey)+' closed');
 }
 
@@ -2386,6 +2503,21 @@ function rBilling(){
         )
       );
     })(),
+    // ── PAPERS ON THE CARD BUT NOT BEING CHARGED ──
+    (()=>{
+      const r1=isDriver()?[]:st.customers.filter(c=>inRound(c,'round-1'));
+      const r2=st.customers.filter(c=>inRound(c,'round-2'));
+      const list=[...unchargedPapers(r1,st.billingStart),...unchargedPapers(r2,st.billingStart2)];
+      if(!list.length) return null;
+      return h('div',{className:'a2',style:{marginBottom:'14px',padding:'12px 16px'}},
+        h('div',{style:{fontWeight:'bold',marginBottom:'6px',fontSize:'13px',color:'#b94040'}},'⚠ Papers on the card but NOT being charged this cycle ('+list.length+')'),
+        h('div',{style:{fontSize:'12px',color:'#666',marginBottom:'8px'}},'Usually a pause with no resume date, or a paper whose history starts later than it really did. Fix it in 📋 Papers before closing the round.'),
+        ...list.map(u=>h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',gap:'8px',padding:'6px 0',borderTop:'1px solid #f0d0d0',flexWrap:'wrap'}},
+          h('div',{style:{fontSize:'13px'}},h('strong',{},u.c.name),' — '+u.items.map(i=>i.title+' ('+i.why+')').join('; ')),
+          btn('b3',{style:{fontSize:'12px'}},'📋 Papers',()=>{st.showPaperLog=u.c.id;st.paperChangeDate=tod();st.paperChangeTitle=(st.stock[0]&&st.stock[0].title)||'';st.paperChangeAction='add';render();})
+        ))
+      );
+    })(),
     topBar,
     // ── EMAIL SUMMARY PANEL ──────────────────────────────────────
     (()=>{
@@ -2486,105 +2618,77 @@ function rBilling(){
             (rows||[]).forEach(r=>{
               if(isDriver()&&r.round_key!=='round-2')return;
               const k=r.round_key+'|'+r.period_start;
-              if(!map[k])map[k]={round_key:r.round_key,period_start:r.period_start,period_label:r.period_label,total:0,print:0,email:0};
-              map[k].total++; if(r.delivery==='print')map[k].print++; else if(r.delivery==='email')map[k].email++;
+              if(!map[k])map[k]={round_key:r.round_key,period_start:r.period_start,period_label:r.period_label,total:0,print:0};
+              map[k].total++; if(r.delivery==='print')map[k].print++;
             });
             st.savedRuns=Object.values(map).sort((a,b)=>b.period_start.localeCompare(a.period_start)).slice(0,12);render();
           })
           .catch(e=>{st.savedRuns={error:e.message};render();});
       };
+      // 🔄 Rebuild: recalculate every saved bill in a run from today's data
+      // and list the ones that no longer match what was sent.
+      const rebuild=async(run)=>{
+        const key=run.round_key+'|'+run.period_start;
+        st.rebuild={key,loading:true};render();
+        try{
+          const rows=await loadInvoices('kind=eq.round&round_key=eq.'+run.round_key+'&period_start=eq.'+run.period_start+'&select=id,customer_id,customer_name,customer_email,period_label,cycle_total,previous_outstanding,credit_applied,total_to_pay,delivery');
+          const diffs=[], missing=[];
+          (rows||[]).forEach(r=>{
+            const c=st.customers.find(x=>String(x.id)===String(r.customer_id));
+            if(!c){missing.push(r.customer_name);return;}
+            const snap=buildCorrectedSnapshot(c,r,run.round_key,run.period_start);
+            if(Math.abs(snap.total_to_pay-(parseFloat(r.total_to_pay)||0))>0.005||Math.abs(snap.cycle_total-(parseFloat(r.cycle_total)||0))>0.005)
+              diffs.push({c,old:r,snap});
+          });
+          const order={};st.customers.forEach(c=>{order[String(c.id)]=c.listOrder||0;});
+          diffs.sort((a,b)=>(order[a.c.id]||0)-(order[b.c.id]||0));
+          st.rebuild={key,run,diffs,missing,checked:(rows||[]).length,status:''};
+        }catch(e){st.rebuild={key,error:e.message};}
+        render();
+      };
+      const emailCorrections=async()=>{
+        const rb=st.rebuild; if(!rb||rb.busy)return;
+        const list=rb.diffs.filter(d=>(d.c.email||'').trim()&&!d.done);
+        if(!list.length){alert('No corrections left to email.');return;}
+        if(!confirm('Email '+list.length+' corrected bill'+(list.length!==1?'s':'')+'?\n\nEach one says it replaces the earlier invoice. Customers whose bills were right are not emailed again.'))return;
+        rb.busy=true;rb.status='Sending…';render();
+        const biz=st.bizDetails;let sent=0;const failed=[];
+        for(const d of list){
+          try{
+            const resp=await fetch('/.netlify/functions/send-email',{method:'POST',headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({to:d.c.email.trim(),subject:(biz.name||'C J Torode')+' — Corrected Invoice '+(d.old.period_label||''),
+                html:d.snap.email_html,text:d.snap.email_text,from:'craigpapers@newsagentdelivr.com',fromName:biz.name||'C J Torode Newsagent'})});
+            const data=await resp.json().catch(()=>({error:'No response'}));
+            if(!resp.ok)throw new Error(data.error||resp.status);
+            d.snap.delivery='email';
+            await saveInvoiceSnapshots([d.snap]).catch(()=>{});
+            d.done=true;sent++;
+          }catch(e){failed.push(d.c.name+' ('+e.message+')');}
+          await new Promise(r=>setTimeout(r,200));
+        }
+        rb.busy=false;rb.status=(failed.length?'⚠ ':'✓ ')+'Emailed '+sent+' correction'+(sent!==1?'s':'')+(failed.length?' · failed: '+failed.join(', '):'');
+        render();
+      };
+      const printCorrections=async(toDriver)=>{
+        const rb=st.rebuild; if(!rb||rb.busy)return;
+        const list=rb.diffs.filter(d=>!(d.c.email||'').trim()&&!d.done);
+        if(!list.length){alert('No printed corrections left.');return;}
+        const snaps=list.map(d=>{d.snap.delivery='print';return d.snap;});
+        if(toDriver){
+          if(!confirm('Send '+snaps.length+' corrected bill'+(snaps.length!==1?'s':'')+' to the driver to print?'))return;
+          rb.busy=true;render();
+          try{await sendSnapshotsToDriverPrinter(snaps,'Corrected invoices '+(rb.run.period_label||''),m=>{rb.status=m;render();});}
+          catch(e){rb.busy=false;rb.status='⚠ '+e.message;render();return;}
+          rb.busy=false;
+        } else printSnapshots(snaps);
+        await saveInvoiceSnapshots(snaps).catch(()=>{});
+        list.forEach(d=>d.done=true);
+        rb.status='✓ '+snaps.length+' printed correction'+(snaps.length!==1?'s':'')+' '+(toDriver?'sent to driver':'printed')+' and saved';render();
+      };
       const getPrintSnaps=async(run)=>{
         const rows=await loadInvoices('kind=eq.round&round_key=eq.'+run.round_key+'&period_start=eq.'+run.period_start+'&delivery=eq.print&select=*');
         const order={};st.customers.forEach(c=>{order[String(c.id)]=c.listOrder||0;});
         return (rows||[]).sort((a,b)=>(order[a.customer_id]||0)-(order[b.customer_id]||0));
-      };
-      // Rebuild every bill in a closed run from today's data: this cycle's charge
-      // recalculated (current holidays/papers), and the balance as it stood just
-      // before the close (current balance + this cycle's charge). Replaces the
-      // saved copies — nothing is emailed until you tap 📧 Email.
-      const rebuildRun=async(run)=>{
-        const label=roundLabel(run.round_key)+' ('+(run.period_label||'')+')';
-        if(!confirm('Rebuild all '+label+' bills from current data?\n\nUse this if saved copies are out of date. Saved copies are replaced; nothing is sent.\n\nOnly do this if no payments have been entered for this round since you closed it.'))return;
-        const startKey=run.round_key==='round-2'?'billingStart2':'billingStart';
-        const periodKey=run.round_key==='round-2'?'billingPeriod2':'billingPeriod';
-        const o1=st[startKey], o2=st[periodKey];
-        const custs=st.customers.filter(c=>!c.cancelled&&inRound(c,run.round_key));
-        let rows, before={};
-        try{
-          (await loadInvoices('kind=eq.round&round_key=eq.'+run.round_key+'&period_start=eq.'+run.period_start+'&select=customer_id,total_to_pay'))
-            .forEach(r=>{before[String(r.customer_id)]=r.total_to_pay;});
-        }catch(e){}
-        try{
-          st[startKey]=run.period_start; st[periodKey]=run.period_label||o2;
-          rows=custs.map(c=>{
-            const b=calcBill(c,run.period_start,28);
-            const pre={...c,balance:parseFloat(((c.balance||0)+b.grandTotal).toFixed(2))};
-            return buildInvoiceSnapshot(pre,run.round_key,run.period_start,run.period_label);
-          });
-        } finally { st[startKey]=o1; st[periodKey]=o2; }
-        // Which bills changed (and were emailed) — those customers need a correction
-        const changed=rows.filter(r=>r.delivery==='email'&&before[r.customer_id]!=null&&Math.abs(Number(before[r.customer_id])-r.total_to_pay)>0.004);
-        try{
-          await saveInvoiceSnapshots(rows);
-          st.rebuilt=st.rebuilt||{};
-          st.rebuilt[run.round_key+'|'+run.period_start]=changed.map(r=>({id:r.id,name:r.customer_name,was:Number(before[r.customer_id]),now:r.total_to_pay}));
-          alert('✓ Rebuilt '+rows.length+' bills.\n\n'+(changed.length
-            ?changed.length+' emailed bill'+(changed.length!==1?'s were':' was')+' wrong:\n'+changed.map(r=>'• '+r.customer_name+': £'+Number(before[r.customer_id]).toFixed(2)+' → £'+r.total_to_pay.toFixed(2)).join('\n')+'\n\nCheck one in 🗂 Invoices, then tap "📧 Email corrections".'
-            :'No emailed bills changed — nothing needs re-sending.'));
-          load();
-        }
-        catch(e){ alert('⚠ Couldn\'t save: '+e.message); }
-      };
-      // Email corrected bills only to customers whose emailed bill was wrong
-      const emailCorrections=async(run,list)=>{
-        if(!confirm('Email corrected bills to '+list.length+' customer'+(list.length!==1?'s':'')+'?\n\n'+list.map(x=>'• '+x.name+' — now £'+x.now.toFixed(2)).join('\n')))return;
-        const biz=st.bizDetails; let sent=0; const failed=[];
-        const note='<div style="background:#fff3cd;border:2px solid #e0a800;border-radius:6px;padding:12px 14px;margin:0 0 16px;font-family:Georgia,serif;font-size:15px;color:#5a4500">'
-          +'<strong>Corrected invoice</strong> — please ignore the invoice we sent earlier for this period. This one replaces it. Sorry for any confusion.</div>';
-        for(const x of list){
-          try{
-            const r=(await loadInvoices('id=eq.'+encodeURIComponent(x.id)+'&select=*'))[0];
-            const c=st.customers.find(y=>String(y.id)===String(r.customer_id));
-            const to=((c&&c.email)||r.customer_email||'').trim();
-            if(!to)throw new Error('no email');
-            toast('📧 Sending '+(sent+failed.length+1)+' of '+list.length+'…');
-            const html=/<body[^>]*>/i.test(r.email_html)?r.email_html.replace(/(<body[^>]*>)/i,'$1'+note):note+r.email_html;
-            const resp=await fetch('/.netlify/functions/send-email',{method:'POST',headers:{'Content-Type':'application/json'},
-              body:JSON.stringify({to,subject:(biz.name||'C J Torode')+' — Corrected Invoice '+(r.period_label||''),html,
-                text:'CORRECTED INVOICE — please ignore the earlier invoice for this period. This one replaces it.\n\n'+(r.email_text||''),
-                from:'craigpapers@newsagentdelivr.com',fromName:biz.name||'C J Torode Newsagent'})});
-            if(!resp.ok){const d=await resp.json().catch(()=>({}));throw new Error(d.error||resp.status);}
-            sent++;
-          }catch(e){failed.push(x.name+' ('+e.message+')');}
-          await new Promise(res=>setTimeout(res,700));
-        }
-        if(failed.length) alert('✓ Sent '+sent+' corrections.\n\n⚠ Not sent:\n'+failed.join('\n'));
-        else toast('✓ Sent all '+sent+' corrected bills');
-      };
-      // Email the saved bills (exactly as they stood before the close) to every
-      // email customer on this run — e.g. if the round was closed before emailing.
-      const emailRun=async(run)=>{
-        if(!confirm('Email '+run.email+' saved bills for '+roundLabel(run.round_key)+' ('+(run.period_label||'')+')?\n\nEach customer gets their bill exactly as it was before the cycle closed.'))return;
-        try{
-          const rows=await loadInvoices('kind=eq.round&round_key=eq.'+run.round_key+'&period_start=eq.'+run.period_start+'&delivery=eq.email&select=*');
-          const biz=st.bizDetails; let sent=0; const failed=[];
-          for(const r of (rows||[])){
-            const c=st.customers.find(x=>String(x.id)===String(r.customer_id));
-            const to=((c&&c.email)||r.customer_email||'').trim();
-            if(!to||!r.email_html){failed.push(r.customer_name+' (no email)');continue;}
-            toast('📧 Emailing '+(sent+failed.length+1)+' of '+rows.length+'…');
-            try{
-              const resp=await fetch('/.netlify/functions/send-email',{method:'POST',headers:{'Content-Type':'application/json'},
-                body:JSON.stringify({to,subject:(biz.name||'C J Torode')+' — Invoice '+(r.period_label||''),html:r.email_html,text:r.email_text||'',
-                  from:'craigpapers@newsagentdelivr.com',fromName:biz.name||'C J Torode Newsagent'})});
-              if(!resp.ok){const d=await resp.json().catch(()=>({}));throw new Error(d.error||resp.status);}
-              sent++;
-            }catch(e){failed.push(r.customer_name+' ('+e.message+')');}
-            await new Promise(res=>setTimeout(res,700)); // stay under Resend's rate limit
-          }
-          if(failed.length) alert('✓ Emailed '+sent+' bills.\n\n⚠ Not sent:\n'+failed.join('\n'));
-          else toast('✓ Emailed all '+sent+' bills');
-        }catch(e){alert('⚠ '+e.message);}
       };
       return h('div',{className:'card',style:{marginBottom:'18px'}},
         h('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',gap:'8px',flexWrap:'wrap'}},
@@ -2597,12 +2701,36 @@ function rBilling(){
         :!runs.length?h('div',{style:{fontSize:'13px',color:'#aaa',marginTop:'8px'}},'No saved runs yet — the first one appears when you next close a cycle.')
         :h('div',{style:{marginTop:'8px'}},...runs.map(run=>h('div',{style:{padding:'10px 0',borderBottom:'1px solid #e8e0d0'}},
             h('div',{style:{fontWeight:'bold',fontSize:'14px'}},roundLabel(run.round_key)+' — '+(run.period_label||fds(run.period_start))),
-            h('div',{style:{fontSize:'12px',color:'#888'}},run.total+' invoices · '+run.email+' email · '+run.print+' printed'),
-            !isDriver()?h('div',{style:{marginTop:'6px',display:'flex',gap:'6px',flexWrap:'wrap'}},
-              btn('b3',{style:{padding:'7px 12px',fontSize:'12px'}},'🔄 Rebuild bills',()=>rebuildRun(run)),
-              ((st.rebuilt||{})[run.round_key+'|'+run.period_start]||[]).length
-                ?btn('b2',{style:{padding:'7px 12px',fontSize:'12px'}},'📧 Email '+st.rebuilt[run.round_key+'|'+run.period_start].length+' corrections',()=>emailCorrections(run,st.rebuilt[run.round_key+'|'+run.period_start])):null,
-              run.email?btn('b4',{style:{padding:'7px 12px',fontSize:'12px'}},'📧 Email '+run.email+' bills',()=>emailRun(run)):null):null,
+            h('div',{style:{fontSize:'12px',color:'#888'}},run.total+' invoices · '+run.print+' printed'),
+            h('div',{style:{display:'flex',gap:'6px',marginTop:'6px',flexWrap:'wrap'}},
+              btn('b3',{style:{padding:'7px 12px',fontSize:'12px'}},'🔄 Rebuild bills',()=>rebuild(run))
+            ),
+            (()=>{
+              const rb=st.rebuild;
+              if(!rb||rb.key!==run.round_key+'|'+run.period_start) return null;
+              if(rb.loading) return h('div',{style:{fontSize:'12px',color:'#888',marginTop:'6px'}},'Rebuilding…');
+              if(rb.error) return h('div',{className:'a2',style:{marginTop:'6px'}},'⚠ '+rb.error);
+              const em=rb.diffs.filter(d=>(d.c.email||'').trim()&&!d.done).length;
+              const pr=rb.diffs.filter(d=>!(d.c.email||'').trim()&&!d.done).length;
+              return h('div',{style:{marginTop:'8px',padding:'10px 12px',background:'#faf6ec',border:'1px solid #c8a84b',borderRadius:'4px'}},
+                !rb.diffs.length
+                  ? h('div',{style:{fontSize:'13px',color:'#2a5e2a'}},'✓ All '+rb.checked+' saved bills still match — nothing to correct.')
+                  : h('div',{},
+                      h('div',{style:{fontSize:'13px',fontWeight:'bold',marginBottom:'6px'}},rb.diffs.length+' of '+rb.checked+' bills no longer match what was sent:'),
+                      ...rb.diffs.map(d=>h('div',{style:{fontSize:'12px',padding:'3px 0',display:'flex',justifyContent:'space-between',gap:'8px'}},
+                        h('span',{},(d.done?'✓ ':'')+d.c.name+((d.c.email||'').trim()?' 📧':' 🖨')),
+                        h('span',{},fmt(d.old.total_to_pay)+' → ',h('strong',{},fmt(d.snap.total_to_pay))))),
+                      h('div',{style:{fontSize:'11px',color:'#888',margin:'6px 0'}},'This only re-sends bills — it doesn\'t change anyone\'s balance. If a balance is wrong, fix it with 💳 Pay → ⚖ Adjust.'),
+                      h('div',{style:{display:'flex',gap:'6px',flexWrap:'wrap'}},
+                        em?btn('b4',{style:{padding:'7px 12px',fontSize:'12px',opacity:rb.busy?.5:1}},'📧 Email '+em+' correction'+(em!==1?'s':''),emailCorrections):null,
+                        pr?btn('b1',{style:{padding:'7px 12px',fontSize:'12px',opacity:rb.busy?.5:1}},'🖨 Print '+pr,()=>printCorrections(false)):null,
+                        (pr&&(st.driverEmail||'').trim())?btn('b4',{style:{padding:'7px 12px',fontSize:'12px',background:'#2a5e8e',opacity:rb.busy?.5:1}},'📤 '+pr+' to driver',()=>printCorrections(true)):null
+                      )
+                    ),
+                rb.missing&&rb.missing.length?h('div',{style:{fontSize:'11px',color:'#888',marginTop:'6px'}},'Skipped (customer no longer on file): '+rb.missing.join(', ')):null,
+                rb.status?h('div',{className:rb.status.startsWith('⚠')?'a2':'a4',style:{marginTop:'8px'}},rb.status):null
+              );
+            })(),
             run.print?h('div',{style:{display:'flex',gap:'6px',marginTop:'6px',flexWrap:'wrap'}},
               btn('b1',{style:{padding:'7px 12px',fontSize:'12px'}},'🖨 Print '+run.print+' here',async()=>{try{printSnapshots(await getPrintSnaps(run),true);}catch(e){alert('⚠ '+e.message);}}),
               (st.driverEmail||'').trim()?btn('b4',{style:{padding:'7px 12px',fontSize:'12px'}},'📤 Send to driver',async()=>{
@@ -3348,6 +3476,9 @@ function rModals(){
     ms.push(mod('✓ '+roundLabel(pc.roundKey)+' Closed',h('div',{},
       h('div',{className:'a4',style:{marginBottom:'14px'}},'💾 All '+pc.count+' invoices for '+pc.periodLabel+' are in history'
         +(pc.alreadySaved?' ('+pc.alreadySaved+' saved when sent'+(pc.count-pc.alreadySaved?', '+(pc.count-pc.alreadySaved)+' saved now':'')+')':'')+'.'),
+      (pc.changed&&pc.changed.length)?h('div',{className:'a2',style:{marginBottom:'14px',lineHeight:'1.5'}},
+        h('strong',{},'⚠ '+pc.changed.length+' bill'+(pc.changed.length!==1?'s':'')+' changed after being sent: '),pc.changed.join(', ')+'. ',
+        'Their accounts have been charged the correct new amount. To send them the corrected bill: Billing → 🗂 Saved Invoice Runs → Show → 🔄 Rebuild bills → 📧 Email corrections.'):null,
       n===0
         ? h('div',{style:{fontSize:'14px',color:'#555',marginBottom:'14px'}},pc.alreadySaved?'All bills were already sent before closing — nothing more to print.':'Everyone on this round gets their invoice by email — nothing to print.')
         : h('div',{},
@@ -4429,21 +4560,12 @@ function rShop(){
   if(st.shopEditWeek !== null){
     const wk = st.shopWeeks.find(w => w.id === st.shopEditWeek);
     if(!wk){ st.shopEditWeek = null; render(); return h('div',{}); }
-    const save = () => {
-      S.set('shopWeeks', st.shopWeeks); // immediate local save
-      // Flag that an edit just happened so auto-sync backs off and doesn't clobber it
-      DB._lastLocalEditAt = Date.now();
-      // Debounce the actual network push — firing one upsert per keystroke caused
-      // overlapping requests to race and let a slower/older one land last.
-      clearTimeout(save._t);
-      save._t = setTimeout(() => {
-        DB.saveShopWeeks().catch(e => toast('⚠ Sync error: ' + e.message));
-      }, 800);
-    };
-    // Debounced render — waits 600ms after last keystroke so inputs don't lose focus mid-typing
-    let _shopRenderTimer = null;
-    const dRender = () => { clearTimeout(_shopRenderTimer); _shopRenderTimer = setTimeout(()=>render(), 600); };
-    const saveRender = () => { save(); dRender(); };
+    // Saved on this device instantly; screen refresh + cloud sync wait for
+    // 10 seconds of no typing (see SHOP BILL EDITING near the top).
+    const save = () => shopQueue(false);
+    const saveRender = () => shopQueue(true);
+    // Leaving the bill / printing / emailing: push any waiting changes first
+    const leave = () => { shopFlush(); st.shopEditWeek=null; render(); };
     const days = ['mon','tue','wed','thu','fri','sat','sun'];
     const dayLabels = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
     const c = shopCalcWeek(wk);
@@ -4452,7 +4574,7 @@ function rShop(){
     // Camera scan helper (uses Anthropic Vision API if available)
     const doScan = async () => {
       const inp = document.createElement('input');
-      inp.type = 'file'; inp.accept = 'image/*'; // no 'capture' — lets iPhone offer Photo Library as well as the camera
+      inp.type = 'file'; inp.accept = 'image/*';
       inp.onchange = async e => {
         const file = e.target.files[0]; if(!file) return;
         const toastEl = document.getElementById('scan-toast');
@@ -4486,14 +4608,11 @@ function rShop(){
           const apiKey = localStorage.getItem('cjt_anthropicKey');
           // Note: scan now goes via Netlify function — API key stored server-side
           try {
-            // Claude Sonnet 4.5 retires 30 Nov 2026 — use the current model, and
-            // fall back to the old one only if the new one is rejected.
-            const SCAN_MODELS=['claude-sonnet-5','claude-sonnet-4-5'];
-            const scanOnce = (SCAN_MODEL) => fetch('/.netlify/functions/scan', {
+            const scanReq = (model) => fetch('/.netlify/functions/scan', {
               method:'POST',
               headers:{'Content-Type':'application/json'},
               body: JSON.stringify({
-                model:SCAN_MODEL,
+                model: model,
                 max_tokens:4000,
                 messages:[{
                   role:'user',
@@ -4876,12 +4995,16 @@ Use null for any value you cannot read clearly. Never invent or guess a price �
                 }]
               })
             });
-            let resp, rawText;
-            for(let mi=0;mi<SCAN_MODELS.length;mi++){
-              resp = await scanOnce(SCAN_MODELS[mi]);
+            // Claude Sonnet 4.5 was retired on 30 Nov 2026. Try the current model
+            // first; if that model is refused, quietly fall back to the next one.
+            const SCAN_MODELS = ['claude-sonnet-5-5','claude-sonnet-4-6'];
+            let resp, rawText = '';
+            for(let mi=0; mi<SCAN_MODELS.length; mi++){
+              resp = await scanReq(SCAN_MODELS[mi]);
               rawText = await resp.text();
-              const modelProblem=(resp.status===404||resp.status===400)&&/model/i.test(rawText);
-              if(resp.ok||!modelProblem) break;
+              if(resp.ok) break;
+              const modelProblem = (resp.status===400||resp.status===404) && /model/i.test(rawText);
+              if(!modelProblem) break;
             }
             if(!resp.ok){ throw new Error('Scan error '+resp.status+': '+rawText.slice(0,200)); }
             let data;
@@ -5055,7 +5178,7 @@ Use null for any value you cannot read clearly. Never invent or guess a price �
             const needsReturnsCheck = hasAnyReturns || allReturnsUnread;
 
             const doSaveAndFinish = async () => {
-              save();
+              shopSaveLocal(); shopEdit.pending=false; shopEdit.needsRender=false; clearTimeout(shopEdit.saveT); shopShowPending();
               DB._scanInProgress = false;
               if(toastEl) toastEl.style.display='none';
               const summaryParts = [];
@@ -5104,15 +5227,20 @@ Use null for any value you cannot read clearly. Never invent or guess a price �
       inp.click();
     };
 
-    return h('div',{},
+    return h('div',{'data-shopedit':''},
       // Header
       h('div',{style:{display:'flex',alignItems:'center',gap:'12px',marginBottom:'20px',flexWrap:'wrap'}},
-        h('button',{className:'btn b3',onclick:()=>{st.shopEditWeek=null;render();}}, '← Back'),
+        h('button',{className:'btn b3',onclick:leave}, '← Back'),
         h('div',{style:{flex:'1'}},
           h('div',{className:'st',style:{marginBottom:0}}, `📋 Edit Week — ${wk.weekStart} to ${wk.weekEnd}`)
         ),
         h('button',{className:'btn b1',onclick:doScan}, '📷 Scan Invoice'),
         h('span',{id:'scan-toast',style:{display:'none',fontSize:'13px',color:'#888'}},'🔄 Scanning…')
+      ),
+      // Shown while changes are waiting for the 10-second pause
+      h('div',{id:'shop-pending',style:{display:shopEdit.pending?'inline-flex':'none',alignItems:'center',gap:'10px',position:'sticky',top:'6px',zIndex:'50',background:'#fffbe6',border:'1px solid #c8a84b',borderRadius:'4px',padding:'6px 10px',marginBottom:'12px',fontSize:'12px',color:'#8a6a00'}},
+        h('span',{},'✎ Saved on this device — totals refresh & sync 10 seconds after you stop typing'),
+        h('button',{className:'btn b2',style:{fontSize:'11px',padding:'3px 10px'},onclick:()=>shopFlush()},'Update now')
       ),
 
       // Invoice number & dates
@@ -5143,7 +5271,7 @@ Use null for any value you cannot read clearly. Never invent or guess a price �
               h('button',{className:'btn b6',style:{fontSize:'11px',padding:'3px 10px'},onclick:()=>{
                 if(!confirm('Zero out ALL English paper deliveries for '+d.charAt(0).toUpperCase()+d.slice(1)+'?\n\nThis removes del & ret quantities for every daily paper on that day.'))return;
                 wk.papers.forEach(p=>{if(p.weekPrice>0){p.days[d].del='';p.days[d].ret='';}});
-                save();render();toast('✓ '+d.charAt(0).toUpperCase()+d.slice(1)+' papers cleared');
+                shopSaveNow();render();toast('✓ '+d.charAt(0).toUpperCase()+d.slice(1)+' papers cleared');
               }},d.charAt(0).toUpperCase()+d.slice(1))
             )
           )
@@ -5290,7 +5418,7 @@ Use null for any value you cannot read clearly. Never invent or guess a price �
                 h('td',{style:{padding:'2px 4px'}},h('input',{type:'number',min:'0',style:{width:'55px',padding:'4px',border:'1px solid #ddd',borderRadius:'3px',textAlign:'center',fontFamily:'Georgia,serif',fontSize:'13px',background:m.retQty?'#fffbe6':'#fafafa'},value:m.retQty,onkeydown:shopNavKey,'data-shopnav':'',oninput:ev=>{m.retQty=ev.target.value;saveRender();}})),
                 h('td',{style:{padding:'2px 4px'}},h('input',{type:'text',inputMode:'decimal',style:{width:'60px',padding:'4px',border:'1px solid #ddd',borderRadius:'3px',textAlign:'center',fontFamily:'Georgia,serif',fontSize:'13px',background:m.retQty?'#fffbe6':'#fafafa'},value:m.retPrice,oninput:ev=>{m.retPrice=ev.target.value;save();}})),
                 h('td',{style:{padding:'4px 8px',textAlign:'right',color:'#b94040',fontWeight:'bold'}},cred?'−£'+cred.toFixed(2):'—'),
-                h('td',{style:{padding:'4px 8px',textAlign:'center'}},h('button',{className:'btn',style:{background:'#f0e0e0',color:'#b94040',border:'none',padding:'3px 8px',borderRadius:'3px',fontSize:'12px',cursor:'pointer'},onclick:()=>{wk.mags.splice(mi,1);save();render();}}, '✕'))
+                h('td',{style:{padding:'4px 8px',textAlign:'center'}},h('button',{className:'btn',style:{background:'#f0e0e0',color:'#b94040',border:'none',padding:'3px 8px',borderRadius:'3px',fontSize:'12px',cursor:'pointer'},onclick:()=>{wk.mags.splice(mi,1);shopSaveNow();render();}}, '✕'))
               );
             }),
             h('tr',{style:{background:'#f5f0e8',fontWeight:'bold',borderTop:'2px solid #c8a84b'}},
@@ -5315,7 +5443,7 @@ Use null for any value you cannot read clearly. Never invent or guess a price �
             if(!title){toast('Pick or type a magazine title');return;}
             wk.mags.push({title,delQty:'',delPrice:'',retQty:'',retPrice:''});
             wk.mags.sort((a,b)=>a.title.localeCompare(b.title));
-            save(); render();
+            shopSaveNow(); render();
           }},'+ Add')
         )
       ),
@@ -5365,13 +5493,16 @@ Use null for any value you cannot read clearly. Never invent or guess a price �
       // ── ACTIONS ───────────────────────────────────────────────────
       h('div',{style:{display:'flex',gap:'10px',flexWrap:'wrap',marginBottom:'40px'}},
         h('button',{className:'btn b5',onclick:()=>{
+          shopFlush();
           const html = shopInvoiceHTML(wk, biz);
           doPrint(html);
         }},'🖨 Print Invoice'),
         h('button',{className:'btn b2',style:{background:'#2a5e2a',color:'#fff'},onclick:()=>{
+          shopFlush();
           saveShopPDF(wk);
         }},'💾 Save PDF'),
         h('button',{className:'btn b4',onclick:()=>{
+          shopFlush();
           const html = shopInvoiceHTML(wk, biz);
           const blob = new Blob([html],{type:'text/html'});
           const url = URL.createObjectURL(blob);
@@ -5381,6 +5512,8 @@ Use null for any value you cannot read clearly. Never invent or guess a price �
           toast('✓ Invoice downloaded');
         }},'⬇ Download HTML'),
         h('button',{className:'btn b1',onclick:async ()=>{
+          await shopFlush();
+          const c = shopCalcWeek(wk); // fresh totals including any just-typed changes
           const toEmail = st.shopEmail || 'Zak@alliance.gg';
           const ccEmail = (st.shopEmail2||'').trim();
           const biz2 = st.bizDetails;
@@ -5420,7 +5553,7 @@ Use null for any value you cannot read clearly. Never invent or guess a price �
             toast('⚠ Send failed: '+e2.message);
           }
         }},'✉ Email Invoice'),
-        h('button',{className:'btn b3',onclick:()=>{st.shopEditWeek=null;render();}},'✓ Done')
+        h('button',{className:'btn b3',onclick:leave},'✓ Done')
       )
     );
   }
@@ -5615,12 +5748,6 @@ function render(){
     try{_fs=[_pf.selectionStart,_pf.selectionEnd];}catch(e){}
   }
   const app=document.getElementById('app');app.innerHTML='';
-  if(_fk!==null){
-    const _ni=Array.from(document.querySelectorAll('input,textarea'));
-    const _idx=parseInt(_fk.split(':').pop());
-    const _t=_ni[_idx];
-    if(_t){_t.focus();try{_t.setSelectionRange(_fs[0],_fs[1]);}catch(e){}}
-  }
   const tabs=isDriver()?[{k:'customers',i:'👥',l:'Customers'},{k:'rounds',i:'🚲',l:'Rounds'},{k:'billing',i:'£',l:'Billing'},{k:'paymentlog',i:'🧾',l:'Payments'}]:[{k:'dashboard',i:'⊞',l:'Dashboard'},{k:'customers',i:'👥',l:'Customers'},{k:'rounds',i:'🚲',l:'Rounds'},{k:'billing',i:'£',l:'Billing'},{k:'paymentlog',i:'🧾',l:'Payments'},{k:'stock',i:'📦',l:'Stock'},{k:'calendar',i:'📅',l:'Calendar'},{k:'shop',i:'🏪',l:'Shop'}];
   app.appendChild(h('header',{className:'hdr'},h('div',{className:'hdr-in'},
     h('div',{style:{display:'flex',alignItems:'center',gap:'12px'}},h('span',{style:{fontSize:'28px'}},'🗞'),h('div',{},h('div',{className:'logo-n'},'C J TORODE'),h('div',{className:'logo-s'},'Newsagent'))),
@@ -5635,7 +5762,7 @@ function render(){
     )
   )));
   app.appendChild(h('nav',{className:'nav'},h('div',{className:'nav-in'},
-    ...tabs.map(t=>h('button',{className:'nb'+(st.tab===t.k?' on':''),onclick:()=>{st.tab=t.k;render();}},t.i+' '+t.l)),
+    ...tabs.map(t=>h('button',{className:'nb'+(st.tab===t.k?' on':''),onclick:()=>{if(shopEdit.pending)shopFlush();st.tab=t.k;render();}},t.i+' '+t.l)),
     st.gstEnabled?h('div',{style:{marginLeft:'auto',padding:'0 16px',fontSize:'12px',color:'#c8a84b',letterSpacing:'1px'}},'✓ GST '+st.gstRate+'%'):null
   )));
   var tabFn={dashboard:rDash,customers:rCustomers,rounds:rRounds,billing:rBilling,paymentlog:rPaymentLog,stock:rStock,calendar:rCal,shop:rShop}[st.tab];
@@ -5643,6 +5770,16 @@ function render(){
   app.appendChild(h('main',{className:'main'},content||h('div',{})));
   app.appendChild(h('div',{style:{height:'40px'}}));
   rModals().forEach(m=>app.appendChild(m));
+  // Put the cursor back where it was (now that the new screen exists)
+  if(_fk!==null){
+    const _ni=Array.from(document.querySelectorAll('input,textarea'));
+    const _idx=parseInt(_fk.split(':').pop());
+    const _t=_ni[_idx];
+    if(_t&&(_t.name||_t.placeholder||'')===_fk.slice(0,_fk.lastIndexOf(':'))){
+      try{_t.focus({preventScroll:true});}catch(e){_t.focus();}
+      try{_t.setSelectionRange(_fs[0],_fs[1]);}catch(e){}
+    }
+  }
 }
 
 // Always correct deliveryDays based on type and freq
@@ -5663,7 +5800,10 @@ function render(){
     }
     return fix;
   });
-  if(changed){S.set('stock',st.stock);DB.saveStock();}
+  // Local fix-up only. This used to call DB.saveStock() on every page load,
+  // which pushed a stale cached stock list to Supabase before the real one had
+  // loaded — that's what duplicated all the papers/magazines in October.
+  if(changed){S.set('stock',st.stock);}
 })();
 
 checkWedCharge();

@@ -6,7 +6,7 @@
 <meta http-equiv="Pragma" content="no-cache"/>
 <meta http-equiv="Expires" content="0"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-<title>CJ Torode Newsagent v5.1</title>
+<title>RoundsPro v5.2</title>
 <style>
   :root { --gold:#c8a84b;--dark:#1a1a1a;--bg:#f5f0e8;--red:#b94040;--green:#2a5e2a;--blue:#5a7ec8;--purple:#5a3e8e; }
   *{box-sizing:border-box;margin:0;padding:0}
@@ -72,16 +72,57 @@
 <body>
 <div id="app"></div>
 <script>
+// ═══════════════════════════════════════════════════════════════════
+//  ROUNDSPRO — BUSINESS SETTINGS
+//  Everything specific to one newsagent lives here. The rest of the file
+//  is the same for every business, so fixes can be copied to everyone by
+//  replacing everything BELOW this block.
+// ═══════════════════════════════════════════════════════════════════
+const CONFIG = {
+  appTitle:      'CJ Torode Newsagent',
+  businessName:  'C J Torode Newsagent',     // shown on bills & emails
+  shortName:     'C J TORODE',               // big name in the app header
+  ownerName:     'Craig Torode',             // signs the shop invoice email
+  address:       'Sablonierre, Grandes Rocques, Castel, Guernsey. GY5 7FR',
+  contactEmail:  'Craigpapers@icloud.com',   // customers are told to contact this
+  sendFrom:      'craigpapers@newsagentdelivr.com', // bills are emailed FROM this (newsagentdelivr.com domain)
+  driverEmail:   'catorode@me.com',          // printed bills go here as a PDF
+
+  // Supabase — this business's own project
+  supabaseUrl:   'https://vriygzgbyutgigjakwgq.supabase.co',
+  supabaseKey:   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZyaXlnemdieXV0Z2lnamFrd2dxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk0MzkwODgsImV4cCI6MjA5NTAxNTA4OH0.JHBjP4F9RHpKlAFZRK_X5xy5zlbKDB30bumCN8aEH6s',
+  userId:        '11ac215f-f91c-4973-a0db-86ba84ee0eba',
+
+  // Login PINs → role. The driver only sees the 'round-2' round.
+  pins: { '5126':'admin', '2205':'driver' },
+
+  // Rounds created automatically the first time the app connects (ids must stay round-1 / round-2)
+  rounds: [ {id:'round-1', name:'Round 1', area:''}, {id:'round-2', name:'Round 2', area:''} ],
+
+  shop: {
+    enabled:       true,            // show the Shop tab
+    scanEnabled:   true,            // show 📷 Scan Invoice (needs the scan function + Anthropic key)
+    customerName:  'Alliance Ltd',  // who the weekly shop invoice is made out to
+    invoiceTo:     'Zak@alliance.gg',
+    greetingName:  'Zac',           // "Dear Zac," on the shop invoice email
+    discountPaper: 8,
+    discountMag:   10,
+  },
+
+  // Craig-only extras (leave false for new businesses)
+  seedListOrderFromNames: true,     // one-off customer order from May 2026
+  legacyMagCheck:         true,     // "possible magazine overcharge" checker for the old Wednesday bug
+};
+// ═══════════════════════════ END OF SETTINGS ═══════════════════════════
+
+document.title = CONFIG.appTitle;
 // ── SUPABASE CONFIG ─────────────────────────────────────────────
 // Pure fetch-based REST client — no external library needed
 // Config stored in localStorage: cjt_sbUrl / cjt_sbKey
-const USER_ID = '11ac215f-f91c-4973-a0db-86ba84ee0eba';
+const USER_ID = CONFIG.userId;
 
 // ── PIN LOGIN SYSTEM ─────────────────────────────────────────────
-const PINS = {
-  '5126': 'admin',   // Full access
-  '2205': 'driver'   // Round 2 only
-};
+const PINS = CONFIG.pins; // set in BUSINESS SETTINGS above
 let _role = localStorage.getItem('cjt_role') || null;
 let _pin_entered = localStorage.getItem('cjt_pin_ok') === '1';
 
@@ -171,10 +212,10 @@ function initSupabase(url, key){
 }
 
 // ── BUILT-IN SUPABASE DETAILS ────────────────────────────────────
-// Paste your Project URL and anon key between the quotes below, so new
-// browsers/devices connect automatically without the setup screen.
-const BUILTIN_SB_URL = 'https://vriygzgbyutgigjakwgq.supabase.co';
-const BUILTIN_SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZyaXlnemdieXV0Z2lnamFrd2dxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk0MzkwODgsImV4cCI6MjA5NTAxNTA4OH0.JHBjP4F9RHpKlAFZRK_X5xy5zlbKDB30bumCN8aEH6s';
+// Set in BUSINESS SETTINGS at the top, so new browsers/devices connect
+// automatically without the setup screen.
+const BUILTIN_SB_URL = CONFIG.supabaseUrl;
+const BUILTIN_SB_KEY = CONFIG.supabaseKey;
 
 // Try to auto-init from stored config, falling back to the built-in details
 (function(){
@@ -259,7 +300,7 @@ const DB = {
       await sbUpsert('customers', rows);
       // Also persist roundId/listOrder/roundOrder as a settings entry (since round_id col is uuid type)
       const roundMap = {};
-      st.customers.forEach(c => { roundMap[c.id] = {roundId:c.roundId||null, roundOrder:c.roundOrder||0, listOrder:c.listOrder||0, extraDeliveries:c.extraDeliveries||[], startDate:c.startDate||''}; });
+      st.customers.forEach(c => { roundMap[c.id] = {roundId:c.roundId||null, roundOrder:c.roundOrder||0, listOrder:c.listOrder||0, extraDeliveries:c.extraDeliveries||[], startDate:c.startDate||'', cancelled:!!c.cancelled, cancelledDate:c.cancelledDate||''}; });
       await sbUpsert('settings', [{user_id:USER_ID, key:'customerRoundMap', value:JSON.stringify(roundMap)}]);
     } catch(e){ console.warn('saveCustomers:', e.message); toast('⚠ Customer sync failed: ' + e.message); }
     S.set('customers', st.customers);
@@ -418,6 +459,14 @@ const DB = {
         return r;
       }); S.set('stock',st.stock); }
       if(rounds && rounds.length){ st.rounds = rounds.map(r=>{delete r.user_id;return r;}); S.set('rounds',st.rounds); }
+      else if(rounds && !rounds.length && (CONFIG.rounds||[]).length){
+        // Brand-new business: create its rounds from BUSINESS SETTINGS
+        st.rounds = CONFIG.rounds.map(r=>({...r})); S.set('rounds',st.rounds); DB.saveRounds();
+      }
+      if(stocks && !stocks.length && st.stock.length){
+        // Brand-new business: push the starting paper/magazine list once
+        DB.saveStock();
+      }
       if(pays && pays.length){ st.payments = pays.map(r=>{
         delete r.user_id;
         if(r.customer_id !== undefined){ r.customerId = r.customer_id; delete r.customer_id; }
@@ -451,7 +500,9 @@ const DB = {
               roundOrder: m.roundOrder!=null?m.roundOrder:(c.roundOrder||0),
               listOrder: m.listOrder!=null?m.listOrder:(c.listOrder!=null?c.listOrder:0),
               extraDeliveries: m.extraDeliveries||c.extraDeliveries||[],
-              startDate: m.startDate!=null?m.startDate:(c.startDate||'')
+              startDate: m.startDate!=null?m.startDate:(c.startDate||''),
+              cancelled: m.cancelled!=null?m.cancelled:!!c.cancelled,
+              cancelledDate: m.cancelledDate!=null?m.cancelledDate:(c.cancelledDate||'')
             };
           });
         }
@@ -688,10 +739,10 @@ const st={
   customers:S.get('customers',IC),stock:S.get('stock',IST),rounds:S.get('rounds',IR),payments:S.get('payments',[]),
   gstRate:S.get('gstRate',10),gstEnabled:S.get('gstEnabled',false),gstNumber:S.get('gstNumber',''),
   defaultDelivery:S.get('defaultDelivery',.5),showCostPrice:S.get('showCostPrice',true),
-  calEvents:S.get('calEvents',[{date:'2026-05-19',text:'Stock delivery'},{date:'2026-05-26',text:'Bank holiday'}]),
+  calEvents:S.get('calEvents',[]),
   billingStart:S.get('billingStart',lastMon()),billingPeriod:S.get('billingPeriod',''),
   billingStart2:S.get('billingStart2',lastMon()),billingPeriod2:S.get('billingPeriod2',''),
-  bizDetails:S.get('bizDetails',{name:'C J Torode Newsagent',address:'',phone:'',email:'',paymentInfo:''}),
+  bizDetails:S.get('bizDetails',{name:CONFIG.businessName,address:'',phone:'',email:'',paymentInfo:''}),
   lastWedCharge:S.get('lastWedCharge',''),
   billStyle:S.get('billStyle','detailed'),
   magCheckDismissed:S.get('magCheckDismissed',{}),
@@ -707,11 +758,11 @@ const st={
   newRound:{name:'',area:''},paymentAmount:'',paymentNote:'',showPaperLog:null,paperChangeDate:'',paperChangeTitle:'',paperChangeAction:'add',newPriceEntry:'',newPriceDate:'',newCustomerInsertAfter:'end',
   // ── SHOP MODULE ──────────────────────────────────────────────────
   shopWeeks: S.get('shopWeeks', []),
-  shopDiscountPaper: S.get('shopDiscountPaper', 8),
-  shopDiscountMag: S.get('shopDiscountMag', 10),
-  shopEmail: S.get('shopEmail', 'Zak@alliance.gg'),
+  shopDiscountPaper: S.get('shopDiscountPaper', CONFIG.shop.discountPaper),
+  shopDiscountMag: S.get('shopDiscountMag', CONFIG.shop.discountMag),
+  shopEmail: S.get('shopEmail', CONFIG.shop.invoiceTo),
   shopEmail2: S.get('shopEmail2', ''),
-  shopFromEmail: S.get('shopFromEmail', 'Craigpapers@icloud.com'),
+  shopFromEmail: S.get('shopFromEmail', CONFIG.contactEmail),
   sendgridKey: S.get('sendgridKey', ''),
   shopMagList: S.get('shopMagList', null), // null = use the built-in list until it's first edited
   showShopMagList: false, newShopMag: '',
@@ -729,7 +780,7 @@ const st={
   newNoPaperDate: new Date().toISOString().split('T')[0],
   newNoPaperGpOnly: true,
   // ── INVOICE SNAPSHOTS & DRIVER EMAIL ─────────────────────────
-  driverEmail: S.get('driverEmail', 'catorode@me.com'), // driver gets printed bills as a PDF by email
+  driverEmail: S.get('driverEmail', CONFIG.driverEmail), // driver gets printed bills as a PDF by email
   printRouteR1: S.get('printRouteR1', 'home'),   // 'home' | 'driver'
   printRouteR2: S.get('printRouteR2', 'driver'), // 'home' | 'driver'
   postClose: null,            // set after a cycle closes → shows the "send printed invoices" step
@@ -741,6 +792,7 @@ const st={
 
 // ── HARDCODED LIST ORDER (set May 2026) ──────────────────────────
 function applyListOrder(){
+  if(!CONFIG.seedListOrderFromNames) return; // one-off seed for C J Torode only
   const round1=[
     'HARVEY & NIKKI SMITH','MR & MRS RICHMOND','PALMA','MR BEHAN','MR & MRS ATKIN',
     'MR & MRS WRIGHT','MR & MRS KAINES','MRS SAVIDENT','NORTH COTTAGE','LA FOLIE',
@@ -1172,6 +1224,7 @@ function checkWedCharge(){
 // checking", not "definitely wrong". Always verify with a reprint + History
 // before adjusting anyone's balance.
 function magazineBugCandidates(){
+  if(!CONFIG.legacyMagCheck) return []; // only relevant to C J Torode's old Wednesday bug
   return st.customers.map(function(c){
     if(c.cancelled) return null;
     const weeklyMags=(c.papers||[]).filter(function(t){
@@ -1208,7 +1261,7 @@ function magazineBugCandidates(){
 // saved copy — never a recalculation — so they always match what was sent.
 function roundKeyForStart(startKey){ return startKey==='billingStart2'?'round-2':'round-1'; }
 function roundLabel(roundKey){ return roundKey==='round-2'?'Round 2':'Round 1'; }
-function inRound(c, roundKey){ return roundKey==='round-2'?c.roundId==='round-2':c.roundId!=='round-2'; }
+function inRound(c, roundKey){ return roundKey==='round-2'?c.roundId==='round-2':(c.roundId!=='round-2'&&!c.cancelled); }
 function printRouteFor(roundKey){ return roundKey==='round-2'?(st.printRouteR2||'driver'):(st.printRouteR1||'home'); }
 
 function buildInvoiceSnapshot(c, roundKey, periodStart, periodLabel, suppressBalance){
@@ -1469,7 +1522,7 @@ async function sendSnapshotsToDriverPrinter(snaps, label, onProgress){
       +'1. Tap the PDF attachment below so it opens on its own\n'
       +'2. Then tap Share → Print\n'
       +'3. Choose A5 paper and print\n\n'
-      +(n===1?'1 invoice':n+' invoices')+range+' — '+label+'.\n\nThanks,\n'+(st.bizDetails.name||'C J Torode Newsagent');
+      +(n===1?'1 invoice':n+' invoices')+range+' — '+label+'.\n\nThanks,\n'+(st.bizDetails.name||CONFIG.businessName);
     const resp=await fetch('/.netlify/functions/send-to-driver',{
       method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({to,subject:label+range,text,filename:(label+range).replace(/[^\w\-]+/g,'-')+'.pdf',pdfBase64})
@@ -1496,8 +1549,8 @@ async function emailSavedInvoice(row){
   const biz=st.bizDetails;
   const resp=await fetch('/.netlify/functions/send-email',{
     method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({to,subject:(biz.name||'C J Torode')+' — Invoice '+(full.period_label||'')+' (Copy)',
-      html:full.email_html,text:full.email_text||'',from:'craigpapers@newsagentdelivr.com',fromName:biz.name||'C J Torode Newsagent'})
+    body:JSON.stringify({to,subject:(biz.name||CONFIG.businessName)+' — Invoice '+(full.period_label||'')+' (Copy)',
+      html:full.email_html,text:full.email_text||'',from:CONFIG.sendFrom,fromName:biz.name||CONFIG.businessName,replyTo:CONFIG.contactEmail})
   });
   const data=await resp.json().catch(()=>({error:'No response'}));
   if(!resp.ok){alert('⚠ Send failed: '+(data.error||resp.status));return;}
@@ -1510,7 +1563,7 @@ async function emailSavedInvoice(row){
 
 function doPrint(html){
   var w=window.open('','_blank');
-  if(!w){alert('Please allow pop-ups for roundspro.netlify.app in Safari settings, then try again.');return;}
+  if(!w){alert('Please allow pop-ups for this site in Safari settings, then try again.');return;}
   // Add auto-print script inside the HTML
   var printHtml=html.replace('</body>','<script>window.onload=function(){setTimeout(function(){window.print();},400);}<\/script></body>');
   w.document.open();w.document.write(printHtml);w.document.close();
@@ -1558,7 +1611,7 @@ function finalBillHTML(c, start, days, cancelDate, bill){
   var bi=[biz.address,biz.phone?'Tel: '+biz.phone:'',biz.email?'Email: '+biz.email:''].filter(Boolean).join('<br/>');
   var pb=biz.paymentInfo?'<div class="pay"><strong>Payment Details:</strong><br/>'+biz.paymentInfo.split('\n').join('<br/>')+'</div>':'';
   var period=fds(start)+' – '+fds(cancelDate);
-  var hdr='<div class="hdr"><div><h1>&#128240; '+(biz.name||'C J TORODE')+'</h1><div class="sub">Final Bill — Account Closed</div><div class="biz">'+bi+'</div></div>'
+  var hdr='<div class="hdr"><div><h1>&#128240; '+(biz.name||CONFIG.shortName)+'</h1><div class="sub">Final Bill — Account Closed</div><div class="biz">'+bi+'</div></div>'
     +'<div class="hr"><strong>Date:</strong> '+td+'<br/><strong>Final Period:</strong> '+period+(c.gstExempt?'<br/><em>GST Exempt</em>':'')+'</div></div>'
     +'<div class="bt"><strong>Bill To:</strong><br/>'+c.name+'<br/>'+c.address+(c.phone?'<br/>'+c.phone:'')+'</div>';
   var outstanding=(c.balance<0)?Math.abs(c.balance):0;
@@ -1582,7 +1635,7 @@ function finalBillHTML(c, start, days, cancelDate, bill){
   table+='</tfoot></table>';
   if(bill.holidayDays>0)table+='<div class="hol">&#127958; '+bill.holidayDays+' holiday day'+(bill.holidayDays!==1?'s':'')+' deducted &mdash; '+bill.chargeDays+' days charged</div>';
   var closeNote='<div style="margin-top:12px;padding:12px 14px;border:1px dashed #999;border-radius:3px;font-size:12px;color:#555;">This account has been closed as of '+fds(cancelDate)+' — no further bills will be issued.</div>';
-  return hdr+table+pb+closeNote+'<div class="ft">Thank you for your custom — '+(biz.name||'C J Torode Newsagent')+'</div>';
+  return hdr+table+pb+closeNote+'<div class="ft">Thank you for your custom — '+(biz.name||CONFIG.businessName)+'</div>';
 }
 
 function buildInvoiceHTML(c, suppressBalance, isReprint){
@@ -1591,7 +1644,7 @@ function buildInvoiceHTML(c, suppressBalance, isReprint){
   var td=new Date().toLocaleDateString('en-GB',{day:'numeric',month:'long',year:'numeric'});
   var bi=[biz.address,biz.phone?'Tel: '+biz.phone:'',biz.email?'Email: '+biz.email:''].filter(Boolean).join('<br/>');
   var pb=biz.paymentInfo?'<div class="pay"><strong>Payment Details:</strong><br/>'+biz.paymentInfo.split('\n').join('<br/>')+'</div>':'';
-  var hdr='<div class="hdr"><div><h1>&#128240; '+(biz.name||'C J TORODE')+'</h1><div class="sub">Customer Invoice'+(isReprint?' (Reprint)':'')+'</div><div class="biz">'+bi+'</div></div>'
+  var hdr='<div class="hdr"><div><h1>&#128240; '+(biz.name||CONFIG.shortName)+'</h1><div class="sub">Customer Invoice'+(isReprint?' (Reprint)':'')+'</div><div class="biz">'+bi+'</div></div>'
     +'<div class="hr"><strong>Date:</strong> '+td+'<br/><strong>Period:</strong> '+(getBillingPeriod(c)||'4-week cycle')+(c.gstExempt?'<br/><em>GST Exempt</em>':'')+'</div></div>'
     +'<div class="bt"><strong>Bill To:</strong><br/>'+c.name+'<br/>'+c.address+(c.phone?'<br/>'+c.phone:'')+'</div>';
   var table='';
@@ -1629,9 +1682,9 @@ function buildInvoiceHTML(c, suppressBalance, isReprint){
     table+='</tfoot></table>';
     if(bill.holidayDays>0)table+='<div class="hol">&#127958; '+bill.holidayDays+' holiday day'+(bill.holidayDays!==1?'s':'')+' deducted &mdash; '+bill.chargeDays+' days charged</div>';
   }
-  var emailNudge=!(c.email||'').trim()?'<div style="margin-top:14px;padding:14px 16px;background:#fdf6e3;border:2px solid #c8a84b;border-radius:4px;font-size:13px;color:#3a2f1a;text-align:center;"><div style="font-size:14px;font-weight:bold;letter-spacing:.5px;margin-bottom:5px;">&#128231; SWITCH TO EMAIL BILLING</div><div style="font-size:12px;line-height:1.5;">Help keep delivery charges as they are for longer &mdash; email <strong>craigpapers@icloud.com</strong> with your house name and I&rsquo;ll switch you over.</div></div>':'';
+  var emailNudge=!(c.email||'').trim()?'<div style="margin-top:14px;padding:14px 16px;background:#fdf6e3;border:2px solid #c8a84b;border-radius:4px;font-size:13px;color:#3a2f1a;text-align:center;"><div style="font-size:14px;font-weight:bold;letter-spacing:.5px;margin-bottom:5px;">&#128231; SWITCH TO EMAIL BILLING</div><div style="font-size:12px;line-height:1.5;">Help keep delivery charges as they are for longer &mdash; email <strong>'+CONFIG.contactEmail+'</strong> with your house name and I&rsquo;ll switch you over.</div></div>':'';
   var reprintNote=isReprint?'<div style="margin-top:10px;padding:10px 14px;border:1px dashed #999;border-radius:3px;font-size:11px;color:#777;">This is a reprint of a past cycle — the figure above is for this period only and does not include the account\'s current balance.</div>':'';
-  return hdr+table+pb+reprintNote+emailNudge+'<div class="ft">Thank you — '+(biz.name||'C J Torode Newsagent')+'</div>';
+  return hdr+table+pb+reprintNote+emailNudge+'<div class="ft">Thank you — '+(biz.name||CONFIG.businessName)+'</div>';
 }
 
 
@@ -1665,7 +1718,7 @@ function buildPlainTextBill(c, startOverride, daysOverride, suppressBalance, isR
   const period=fds(start)+' – '+fds(rpEnd.toISOString().split('T')[0]);
   const line=s=>s+'\r\n'; const sep='-'.repeat(50);
   let body='';
-  body+=line(biz.name||'C J Torode Newsagent');
+  body+=line(biz.name||CONFIG.businessName);
   if(biz.address)body+=line(biz.address);
   if(biz.phone)body+=line('Tel: '+biz.phone);
   body+=line('');body+=line(isReprint?'INVOICE (REPRINT)':'INVOICE');body+=line(sep);
@@ -1709,7 +1762,7 @@ function buildPlainTextBill(c, startOverride, daysOverride, suppressBalance, isR
   }
   if(biz.paymentInfo){body+=line('');body+=line('Payment Details:');body+=line(biz.paymentInfo);}
   if(isReprint){body+=line('');body+=line('(This is a reprint of a past cycle — figures above are for this period only and do not include the account\'s current balance.)');}
-  body+=line('');body+=line('Thank you for your custom.');body+=line(biz.name||'C J Torode Newsagent');
+  body+=line('');body+=line('Thank you for your custom.');body+=line(biz.name||CONFIG.businessName);
   return body;
 }
 
@@ -1773,7 +1826,7 @@ function buildHTMLEmail(c, startOverride, daysOverride, suppressBalance, isRepri
   const emailNudge = !(c.email||'').trim()
     ? `<div style="margin-top:12px;padding:10px 14px;border:1px dashed #aaa;border-radius:3px;font-size:12px;color:#555;font-family:Georgia,serif">
         <strong>📰 Prefer to receive your invoice by email?</strong><br>
-        Email us at <strong>craigpapers@icloud.com</strong> with your house name and we'll switch you to email billing.
+        Email us at <strong>${CONFIG.contactEmail}</strong> with your house name and we'll switch you to email billing.
        </div>` : '';
 
   const reprintNote = isReprint
@@ -1789,7 +1842,7 @@ function buildHTMLEmail(c, startOverride, daysOverride, suppressBalance, isRepri
 <table width="600" cellpadding="0" cellspacing="0" style="background:#fff;border-radius:6px;overflow:hidden;border:1px solid #ddd;max-width:600px;width:100%">
   <!-- Header -->
   <tr><td style="background:#1a1a1a;padding:20px 28px;border-bottom:4px solid #c8a84b">
-    <div style="font-size:22px;font-weight:bold;letter-spacing:1px;color:#c8a84b">🗞 ${biz.name||'C J TORODE'}</div>
+    <div style="font-size:22px;font-weight:bold;letter-spacing:1px;color:#c8a84b">🗞 ${biz.name||CONFIG.shortName}</div>
     <div style="font-size:11px;letter-spacing:3px;color:#888;text-transform:uppercase;margin-top:2px">Newsagent · Customer Invoice${isReprint?' (Reprint)':''}</div>
     ${biz.address?`<div style="font-size:12px;color:#777;margin-top:4px">${biz.address}</div>`:''}
     ${biz.phone?`<div style="font-size:12px;color:#777">Tel: ${biz.phone}</div>`:''}
@@ -1821,11 +1874,11 @@ function buildHTMLEmail(c, startOverride, daysOverride, suppressBalance, isRepri
     ${emailNudge}
     ${reprintNote}
     <div style="margin-top:16px;font-size:12px;color:#888;font-family:Georgia,serif;border-top:1px solid #e8e0d0;padding-top:10px;text-align:center">
-      Thank you for your custom — ${biz.name||'C J Torode Newsagent'}
+      Thank you for your custom — ${biz.name||CONFIG.businessName}
     </div>
     <div style="margin-top:10px;padding:10px 14px;background:#f5f0e8;border-radius:4px;font-size:12px;font-family:Georgia,serif;color:#666;text-align:center">
-      📧 Invoices are now sent from <strong>craigpapers@newsagentdelivr.com</strong> — please add to your contacts.<br>
-      To get in touch as usual, email <strong>Craigpapers@icloud.com</strong>
+      📧 Invoices are now sent from <strong>${CONFIG.sendFrom}</strong> — please add to your contacts.<br>
+      To get in touch as usual, email <strong>${CONFIG.contactEmail}</strong>
     </div>
   </td></tr>
 </table>
@@ -1841,7 +1894,7 @@ async function sendBillViaSendGrid(c, startOverride, daysOverride, suppressBalan
   const rpEnd  = new Date(start); rpEnd.setDate(rpEnd.getDate()+days-1);
   const period = fds(start)+' – '+fds(rpEnd.toISOString().split('T')[0]);
   const biz    = st.bizDetails;
-  const subject= (biz.name||'C J Torode')+' — Invoice '+period+(isReprint?' (Reprint)':'');
+  const subject= (biz.name||CONFIG.businessName)+' — Invoice '+period+(isReprint?' (Reprint)':'');
   const html   = buildHTMLEmail(c, start, days, suppressBalance, isReprint);
   const text   = buildPlainTextBill(c, start, days, suppressBalance, isReprint);
 
@@ -1853,8 +1906,8 @@ async function sendBillViaSendGrid(c, startOverride, daysOverride, suppressBalan
       subject:  subject,
       html:     html,
       text:     text,
-      from:     'craigpapers@newsagentdelivr.com',
-      fromName: biz.name  || 'C J Torode Newsagent'
+      from:     CONFIG.sendFrom,
+      fromName: biz.name  || CONFIG.businessName,replyTo:CONFIG.contactEmail
     })
   });
   const data = await resp.json().catch(()=>({error:'No response body'}));
@@ -1917,9 +1970,9 @@ td{padding:7px 8px;border-bottom:1px solid #e0d8cc;vertical-align:top;font-size:
 .num{width:22px;font-weight:bold;color:#c8a84b;font-size:13px}.addr{color:#666;font-size:9px}.note{color:#b94040;font-size:9px}
 .tag{display:inline-block;background:#e8e0d0;border-radius:2px;padding:1px 5px;margin:1px;font-size:9px}.tick{text-align:center;font-size:16px;width:20px}
 .ft{margin-top:10px;font-size:9px;color:#aaa;border-top:1px solid #eee;padding-top:6px}</style></head><body>
-<div class="hdr"><div><h1>🗞 ${biz.name||'C J TORODE'} — Delivery Sheet</h1><h2>${r.name} · ${r.area}</h2></div><div class="date">${td}</div></div>
+<div class="hdr"><div><h1>🗞 ${biz.name||CONFIG.shortName} — Delivery Sheet</h1><h2>${r.name} · ${r.area}</h2></div><div class="date">${td}</div></div>
 <table><thead><tr><th>#</th><th>Customer</th><th>Papers &amp; Magazines</th><th>✓</th></tr></thead><tbody>${rows}</tbody></table>
-<div class="ft">Total stops: ${custs.length} · ${biz.name||'C J Torode Newsagent'}${biz.phone?' · '+biz.phone:''}</div></body></html>`;
+<div class="ft">Total stops: ${custs.length} · ${biz.name||CONFIG.businessName}${biz.phone?' · '+biz.phone:''}</div></body></html>`;
   doPrint(html);
 }
 
@@ -1975,10 +2028,10 @@ td{padding:7px 8px;border-bottom:1px solid #e0d8cc;vertical-align:top;font-size:
 .none{color:#bbb;font-size:9px}
 .a1{background:#eef3ff;border:1px solid #5a7ec8;border-radius:4px;padding:8px 10px;font-size:10px;color:#3a5ea8;margin-bottom:10px}
 .ft{margin-top:10px;font-size:9px;color:#aaa;border-top:1px solid #eee;padding-top:6px}</style></head><body>
-<div class="hdr"><div><h1>🗞 ${biz.name||'C J TORODE'} — Weekly Delivery List</h1><h2>${r.name} · ${r.area}</h2></div><div class="date">Printed ${new Date().toLocaleDateString('en-GB',{day:'numeric',month:'long',year:'numeric'})}</div></div>
+<div class="hdr"><div><h1>🗞 ${biz.name||CONFIG.shortName} — Weekly Delivery List</h1><h2>${r.name} · ${r.area}</h2></div><div class="date">Printed ${new Date().toLocaleDateString('en-GB',{day:'numeric',month:'long',year:'numeric'})}</div></div>
 <div class="a1">Standing list — same every week unless a customer's order changes. Struck-through titles are on a temporary pause as of the print date. "Other" column = weekly magazines (day shown in brackets) and monthly magazines (ask in shop for delivery day). Re-print after any new customer, cancellation, holiday or pause.</div>
 <table><thead><tr><th>#</th><th>Customer</th><th>Mon–Fri</th><th>Sat</th><th>Sun</th><th>Other (wkly/mthly)</th></tr></thead><tbody>${rows}</tbody></table>
-<div class="ft">Total stops: ${custs.length} · ${biz.name||'C J Torode Newsagent'}${biz.phone?' · '+biz.phone:''}</div></body></html>`;
+<div class="ft">Total stops: ${custs.length} · ${biz.name||CONFIG.businessName}${biz.phone?' · '+biz.phone:''}</div></body></html>`;
   doPrint(html);
 }
 
@@ -2017,7 +2070,7 @@ function exportICS(){
   });
   });
   st.calEvents.forEach((e)=>{if(!e.date)return;const evUid=e.date+'-'+e.text.replace(/\s+/g,'').toLowerCase();evs.push(`BEGIN:VEVENT\r\nUID:ev-${evUid}@cjt\r\nDTSTAMP:${stamp}\r\nDTSTART;VALUE=DATE:${ics(e.date)}\r\nDTEND;VALUE=DATE:${ics(nxt(e.date))}\r\nSUMMARY:📌 ${esc(e.text)}\r\nCATEGORIES:Shop Event\r\nEND:VEVENT`);});
-  const cal=`BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//CJ Torode//EN\r\nX-WR-CALNAME:${esc(st.bizDetails.name||'CJ Torode')}\r\nX-WR-TIMEZONE:Europe/London\r\nCALSCALE:GREGORIAN\r\nMETHOD:PUBLISH\r\n${evs.join('\r\n')}\r\nEND:VCALENDAR`;
+  const cal=`BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//CJ Torode//EN\r\nX-WR-CALNAME:${esc(st.bizDetails.name||CONFIG.businessName)}\r\nX-WR-TIMEZONE:Europe/London\r\nCALSCALE:GREGORIAN\r\nMETHOD:PUBLISH\r\n${evs.join('\r\n')}\r\nEND:VCALENDAR`;
   const blob=new Blob([cal],{type:'text/calendar;charset=utf-8'});
   const url=URL.createObjectURL(blob);
   const a=document.createElement('a');a.href=url;a.download='cjtorode.ics';
@@ -2666,8 +2719,8 @@ function rBilling(){
         for(const d of list){
           try{
             const resp=await fetch('/.netlify/functions/send-email',{method:'POST',headers:{'Content-Type':'application/json'},
-              body:JSON.stringify({to:d.c.email.trim(),subject:(biz.name||'C J Torode')+' — Corrected Invoice '+(d.old.period_label||''),
-                html:d.snap.email_html,text:d.snap.email_text,from:'craigpapers@newsagentdelivr.com',fromName:biz.name||'C J Torode Newsagent'})});
+              body:JSON.stringify({to:d.c.email.trim(),subject:(biz.name||CONFIG.businessName)+' — Corrected Invoice '+(d.old.period_label||''),
+                html:d.snap.email_html,text:d.snap.email_text,from:CONFIG.sendFrom,fromName:biz.name||CONFIG.businessName,replyTo:CONFIG.contactEmail})});
             const data=await resp.json().catch(()=>({error:'No response'}));
             if(!resp.ok)throw new Error(data.error||resp.status);
             d.snap.delivery='email';
@@ -4097,7 +4150,7 @@ function rModals(){
         if(!to){alert('Enter the driver\'s email address first.');return;}
         toast('📤 Sending test email…');
         try{
-          await sendSnapshotsToDriverPrinter([{invoice_html:'<div class="hdr"><div><h1>&#128240; '+(st.bizDetails.name||'C J TORODE')+'</h1><div class="sub">Test Page</div></div></div><p style="font-size:14px;margin-top:20px">This is a test from RoundsPro — bills will arrive like this, ready to print on A5.</p><p style="font-size:12px;color:#888">Sent '+new Date().toLocaleString('en-GB')+'</p>'}],'RoundsPro printer test');
+          await sendSnapshotsToDriverPrinter([{invoice_html:'<div class="hdr"><div><h1>&#128240; '+(st.bizDetails.name||CONFIG.shortName)+'</h1><div class="sub">Test Page</div></div></div><p style="font-size:14px;margin-top:20px">This is a test from RoundsPro — bills will arrive like this, ready to print on A5.</p><p style="font-size:12px;color:#888">Sent '+new Date().toLocaleString('en-GB')+'</p>'}],'RoundsPro printer test');
           toast('✓ Test email sent to driver');
         }catch(e){alert('⚠ Test failed: '+e.message);}
       }),
@@ -4318,10 +4371,10 @@ function shopInvoiceHTML(wk, biz){
 </style></head><body>
 <div class="hdr">
   <h1>Newsagent</h1>
-  <h2>${biz.name || 'C J Torode'}</h2>
-  <p>${biz.address || 'Sablonierre, Grandes Rocques, Castel, Guernsey. GY5 7FR'}</p>
+  <h2>${biz.name || CONFIG.businessName}</h2>
+  <p>${biz.address || CONFIG.address}</p>
   ${biz.phone ? '<p>Tel: '+biz.phone+'</p>' : ''}
-  <p style="font-size:12px;color:#888">Craigpapers@icloud.com</p>
+  <p style="font-size:12px;color:#888">${CONFIG.contactEmail}</p>
 </div>
 <div class="inv-box">
   <div><div style="font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:#888">Invoice</div><div class="inv-num">${wk.invoiceNum}</div>
@@ -4329,7 +4382,7 @@ function shopInvoiceHTML(wk, biz){
   <div style="text-align:right"><div style="font-size:11px;text-transform:uppercase;letter-spacing:.5px;color:#888">Dated</div>
   <div style="font-size:15px;font-weight:bold">${fmtDate(wk.weekEnd)}</div></div>
 </div>
-<div class="to-box"><strong>TO: ALLIANCE LTD</strong></div>
+<div class="to-box"><strong>TO: ${CONFIG.shop.customerName.toUpperCase()}</strong></div>
 <div class="section">Newspapers</div>
 <table>
   <tr><th>Section</th><th style="text-align:right">Amount</th></tr>
@@ -4365,7 +4418,7 @@ ${wk.note ? '<p style="font-size:13px;color:#555;margin-top:12px">Note: '+wk.not
 <div class="slash"></div>
 <div class="remit">
   <p><strong>Return this slip with payment</strong></p>
-  <p>FROM: ALLIANCE LTD &nbsp;&nbsp; TO: ${biz.name || 'Craig Torode'}, ${biz.address || 'Sablonierre, Grandes Rocques, Castel, Guernsey'}</p>
+  <p>FROM: ${CONFIG.shop.customerName.toUpperCase()} &nbsp;&nbsp; TO: ${biz.name || CONFIG.ownerName}, ${biz.address || CONFIG.address}</p>
   <p>Invoice ${wk.invoiceNum} &nbsp;|&nbsp; Week ending ${fmtDate(wk.weekEnd)} &nbsp;|&nbsp; <strong>TOTAL DUE: ${fmt(c.totalDue)}</strong></p>
 </div>
 
@@ -4374,7 +4427,7 @@ ${wk.note ? '<p style="font-size:13px;color:#555;margin-top:12px">Note: '+wk.not
 <div style="font-family:Georgia,serif;max-width:680px;margin:0 auto;padding:0 20px;color:#1a1a1a;font-size:13px">
   <div style="text-align:center;margin-bottom:16px;padding-bottom:12px;border-bottom:3px solid #c8a84b">
     <div style="font-size:11px;letter-spacing:3px;text-transform:uppercase;color:#888;margin-bottom:2px">Supply Sheet</div>
-    <div style="font-size:18px;font-weight:bold">${biz.name || 'C J Torode'} — Alliance Ltd</div>
+    <div style="font-size:18px;font-weight:bold">${biz.name || CONFIG.businessName} — ${CONFIG.shop.customerName}</div>
     <div style="font-size:12px;color:#666">Invoice ${wk.invoiceNum} &nbsp;·&nbsp; Week ending ${fmtDate(wk.weekEnd)}</div>
   </div>
 
@@ -4528,7 +4581,7 @@ ${wk.note ? '<p style="font-size:13px;color:#555;margin-top:12px">Note: '+wk.not
   <div style="background:#1a1a1a;color:#c8a84b;padding:12px 16px;border-radius:4px;display:flex;justify-content:space-between;font-size:14px;font-weight:bold">
     <span>TOTAL DUE (after discounts)</span><span>${fmt(c.totalDue)}</span>
   </div>
-  <div style="text-align:center;font-size:11px;color:#aaa;margin-top:12px">Supply sheet for Invoice ${wk.invoiceNum} — ${biz.name || 'C J Torode Newsagent'}</div>
+  <div style="text-align:center;font-size:11px;color:#aaa;margin-top:12px">Supply sheet for Invoice ${wk.invoiceNum} — ${biz.name || CONFIG.businessName}</div>
 </div>
 </body></html>`;
 }
@@ -5256,7 +5309,7 @@ Use null for any value you cannot read clearly. Never invent or guess a price �
         h('div',{style:{flex:'1'}},
           h('div',{className:'st',style:{marginBottom:0}}, `📋 Edit Week — ${wk.weekStart} to ${wk.weekEnd}`)
         ),
-        h('button',{className:'btn b1',onclick:doScan}, '📷 Scan Invoice'),
+        CONFIG.shop.scanEnabled?h('button',{className:'btn b1',onclick:doScan}, '📷 Scan Invoice'):null,
         h('span',{id:'scan-toast',style:{display:'none',fontSize:'13px',color:'#888'}},'🔄 Scanning…')
       ),
       // Shown while changes are waiting for the 10-second pause
@@ -5536,23 +5589,23 @@ Use null for any value you cannot read clearly. Never invent or guess a price �
         h('button',{className:'btn b1',onclick:async ()=>{
           await shopFlush();
           const c = shopCalcWeek(wk); // fresh totals including any just-typed changes
-          const toEmail = st.shopEmail || 'Zak@alliance.gg';
+          const toEmail = st.shopEmail || CONFIG.shop.invoiceTo;
           const ccEmail = (st.shopEmail2||'').trim();
           const biz2 = st.bizDetails;
           const subject = 'Invoice '+wk.invoiceNum+' — Week Ending '+wk.weekEnd;
           const html2 = shopInvoiceHTML(wk, biz2);
           const text2 =
-            'Dear Zac,\n\nPlease find enclosed Invoice '+wk.invoiceNum+' for the week ending '+wk.weekEnd+'.\n\n'+
+            'Dear '+CONFIG.shop.greetingName+',\n\nPlease find enclosed Invoice '+wk.invoiceNum+' for the week ending '+wk.weekEnd+'.\n\n'+
             '  Total Newspapers:  £'+c.totalPapers.toFixed(2)+'\n'+
             '  Total Magazines:   £'+c.totalMags.toFixed(2)+'\n'+
             '  Less Discount:     −£'+c.totalDiscount.toFixed(2)+'\n'+
             '  ─────────────────────────\n'+
             '  TOTAL DUE:         £'+c.totalDue.toFixed(2)+'\n\n'+
-            'Kind regards,\nCraig Torode\n'+(biz2.address||'Sablonierre, Grandes Rocques, Castel, Guernsey. GY5 7FR')+'\nCraigpapers@icloud.com';
+            'Kind regards,\n'+CONFIG.ownerName+'\n'+(biz2.address||CONFIG.address)+'\n'+CONFIG.contactEmail;
           // Save a copy of exactly what's being sent (invoice history)
           try {
             await saveInvoiceSnapshots([{id:'shop_'+wk.id,user_id:USER_ID,kind:'shop',round_key:null,customer_id:'shop',
-              customer_name:'Alliance Ltd',customer_address:'',customer_email:toEmail,period_start:wk.weekStart||null,
+              customer_name:CONFIG.shop.customerName,customer_address:'',customer_email:toEmail,period_start:wk.weekStart||null,
               period_label:'Invoice '+wk.invoiceNum+' — w/e '+wk.weekEnd,cycle_total:parseFloat(c.totalDue.toFixed(2)),
               previous_outstanding:0,credit_applied:0,total_to_pay:parseFloat(c.totalDue.toFixed(2)),delivery:'email',
               invoice_html:html2,email_html:html2,email_text:text2,created_at:new Date().toISOString()}]);
@@ -5560,7 +5613,7 @@ Use null for any value you cannot read clearly. Never invent or guess a price �
             if(!confirm('⚠ Couldn\'t save a copy of this invoice to history ('+snapErr.message+').\n\nSend it anyway?')) return;
           }
           try {
-            const payload = {to:toEmail,subject,html:html2,text:text2,from:'craigpapers@newsagentdelivr.com',fromName:biz2.name||'C J Torode Newsagent'};
+            const payload = {to:toEmail,subject,html:html2,text:text2,from:CONFIG.sendFrom,fromName:biz2.name||CONFIG.businessName,replyTo:CONFIG.contactEmail};
             if(ccEmail) payload.cc = ccEmail;
             const resp2 = await fetch('/.netlify/functions/send-email',{
               method:'POST',
@@ -5583,7 +5636,7 @@ Use null for any value you cannot read clearly. Never invent or guess a price �
   // ── LIST VIEW ─────────────────────────────────────────────────────
   return h('div',{},
     h('div',{style:{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:'20px',flexWrap:'wrap',gap:'10px'}},
-      h('div',{className:'st',style:{marginBottom:0}},'🏪 Shop Weekly Bills — Alliance Ltd'),
+      h('div',{className:'st',style:{marginBottom:0}},'🏪 Shop Weekly Bills — '+CONFIG.shop.customerName),
       h('button',{className:'btn b5',onclick:()=>{
         const wk = newBlankWeek();
         st.shopWeeks.unshift(wk);
@@ -5607,16 +5660,16 @@ Use null for any value you cannot read clearly. Never invent or guess a price �
         ),
         h('div',{},
           h('label',{className:'fl'},'Invoice To (shop email)'),
-          h('input',{type:'email',className:'fi',value:st.shopEmail,placeholder:'Zak@alliance.gg',oninput:e=>{st.shopEmail=e.target.value;S.set('shopEmail',st.shopEmail);clearTimeout(ps._t);ps._t=setTimeout(()=>DB.saveSettings(),800);}})
+          h('input',{type:'email',className:'fi',value:st.shopEmail,placeholder:CONFIG.shop.invoiceTo,oninput:e=>{st.shopEmail=e.target.value;S.set('shopEmail',st.shopEmail);clearTimeout(ps._t);ps._t=setTimeout(()=>DB.saveSettings(),800);}})
         ),
         h('div',{},
           h('label',{className:'fl'},'Also Send To (CC email)'),
-          h('input',{type:'email',className:'fi',value:st.shopEmail2||'',placeholder:'e.g. Craigpapers@icloud.com',oninput:e=>{st.shopEmail2=e.target.value;S.set('shopEmail2',st.shopEmail2);clearTimeout(ps._t);ps._t=setTimeout(()=>DB.saveSettings(),800);}})
+          h('input',{type:'email',className:'fi',value:st.shopEmail2||'',placeholder:'e.g. '+CONFIG.contactEmail,oninput:e=>{st.shopEmail2=e.target.value;S.set('shopEmail2',st.shopEmail2);clearTimeout(ps._t);ps._t=setTimeout(()=>DB.saveSettings(),800);}})
         ),
         h('div',{},
           h('label',{className:'fl'},'Send From (your email)'),
           h('div',{style:{padding:'9px 12px',border:'1px solid #c8a84b',borderRadius:'3px',fontSize:'13px',background:'#fffbe6',marginBottom:'10px',color:'#555'}},
-            '📧 Craigpapers@icloud.com',
+            '📧 '+CONFIG.contactEmail,
             h('div',{style:{fontSize:'11px',color:'#888',marginTop:'3px'}},'Make sure this is set as your account in Apple Mail')
           )
         )
@@ -5673,12 +5726,12 @@ Use null for any value you cannot read clearly. Never invent or guess a price �
           h('div',{style:{display:'flex',gap:'6px'}},
             btn('b3',{style:{fontSize:'12px'}},'👁 View',async()=>{try{const f=(await loadInvoices('id=eq.'+encodeURIComponent(r.id)+'&select=invoice_html'))[0];if(f)doPrint(f.invoice_html);}catch(e){alert('⚠ '+e.message);}}),
             btn('b4',{style:{fontSize:'12px'}},'✉ Re-send',async()=>{
-              const to=st.shopEmail||'Zak@alliance.gg';
+              const to=st.shopEmail||CONFIG.shop.invoiceTo;
               if(!confirm('Re-send '+r.period_label+' to '+to+'?'))return;
               try{
                 const f=(await loadInvoices('id=eq.'+encodeURIComponent(r.id)+'&select=*'))[0];
                 const resp=await fetch('/.netlify/functions/send-email',{method:'POST',headers:{'Content-Type':'application/json'},
-                  body:JSON.stringify({to,subject:r.period_label.replace(' — ',' — Week Ending ').replace('w/e ','')+' (Copy)',html:f.email_html,text:f.email_text||'',from:'craigpapers@newsagentdelivr.com',fromName:st.bizDetails.name||'C J Torode Newsagent'})});
+                  body:JSON.stringify({to,subject:r.period_label.replace(' — ',' — Week Ending ').replace('w/e ','')+' (Copy)',html:f.email_html,text:f.email_text||'',from:CONFIG.sendFrom,fromName:st.bizDetails.name||CONFIG.businessName,replyTo:CONFIG.contactEmail})});
                 const d=await resp.json().catch(()=>({}));
                 if(!resp.ok)throw new Error(d.error||resp.status);
                 toast('✓ Re-sent to '+to);
@@ -5746,7 +5799,7 @@ function saveCombinedPDF(custList, filename, isReprint){
   const now = new Date().toLocaleDateString('en-GB',{day:'numeric',month:'long',year:'numeric'});
   const cover = '<div style="text-align:center;padding:60px 20px;font-family:Georgia,serif">'
     +'<div style="font-size:36px;margin-bottom:12px">🗞</div>'
-    +'<div style="font-size:24px;font-weight:bold;letter-spacing:2px;margin-bottom:6px">'+(biz.name||'C J TORODE')+'</div>'
+    +'<div style="font-size:24px;font-weight:bold;letter-spacing:2px;margin-bottom:6px">'+(biz.name||CONFIG.shortName)+'</div>'
     +'<div style="font-size:13px;color:#888;letter-spacing:3px;text-transform:uppercase;margin-bottom:24px">Customer Invoice Records</div>'
     +'<div style="font-size:16px;font-weight:bold;margin-bottom:8px">'+filename.replace('RoundsPro-','').replace('.pdf','').replace(/-/g,' ')+'</div>'
     +'<div style="font-size:13px;color:#555">Saved: '+now+'</div>'
@@ -5801,9 +5854,9 @@ function render(){
     try{_fs=[_pf.selectionStart,_pf.selectionEnd];}catch(e){}
   }
   const app=document.getElementById('app');app.innerHTML='';
-  const tabs=isDriver()?[{k:'customers',i:'👥',l:'Customers'},{k:'rounds',i:'🚲',l:'Rounds'},{k:'billing',i:'£',l:'Billing'},{k:'paymentlog',i:'🧾',l:'Payments'}]:[{k:'dashboard',i:'⊞',l:'Dashboard'},{k:'customers',i:'👥',l:'Customers'},{k:'rounds',i:'🚲',l:'Rounds'},{k:'billing',i:'£',l:'Billing'},{k:'paymentlog',i:'🧾',l:'Payments'},{k:'stock',i:'📦',l:'Stock'},{k:'calendar',i:'📅',l:'Calendar'},{k:'shop',i:'🏪',l:'Shop'}];
+  const tabs=isDriver()?[{k:'customers',i:'👥',l:'Customers'},{k:'rounds',i:'🚲',l:'Rounds'},{k:'billing',i:'£',l:'Billing'},{k:'paymentlog',i:'🧾',l:'Payments'}]:[{k:'dashboard',i:'⊞',l:'Dashboard'},{k:'customers',i:'👥',l:'Customers'},{k:'rounds',i:'🚲',l:'Rounds'},{k:'billing',i:'£',l:'Billing'},{k:'paymentlog',i:'🧾',l:'Payments'},{k:'stock',i:'📦',l:'Stock'},{k:'calendar',i:'📅',l:'Calendar'}].concat(CONFIG.shop.enabled?[{k:'shop',i:'🏪',l:'Shop'}]:[]);
   app.appendChild(h('header',{className:'hdr'},h('div',{className:'hdr-in'},
-    h('div',{style:{display:'flex',alignItems:'center',gap:'12px'}},h('span',{style:{fontSize:'28px'}},'🗞'),h('div',{},h('div',{className:'logo-n'},'C J TORODE'),h('div',{className:'logo-s'},'Newsagent'))),
+    h('div',{style:{display:'flex',alignItems:'center',gap:'12px'}},h('span',{style:{fontSize:'28px'}},'🗞'),h('div',{},h('div',{className:'logo-n'},CONFIG.shortName),h('div',{className:'logo-s'},'Newsagent'))),
     h('div',{style:{display:'flex',alignItems:'center',gap:'14px'}},
       h('div',{style:{fontSize:'11px',color:getSB()?'#4a8a4a':'#888',letterSpacing:'.5px'}},getSB()?'☁ Cloud Sync':'💾 Local Only'),
       h('div',{style:{fontSize:'13px',color:'#888'}},new Date().toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric'})),
